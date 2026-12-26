@@ -5,6 +5,7 @@ light version of the whole city, which the viewer shows wherever no tile is load
 """
 
 import gc
+import gzip
 import hashlib
 import json
 import math
@@ -76,6 +77,7 @@ from .ground import (
 )
 from .lidar import NONE, find_trees, load_lidar
 from .scene import OUTSIDE, Building, Scene, assemble
+from .walls import INSET_M, has_eaves, move_walls
 
 MISSING_Y, OUTLINE_Y = 0.3, 0.4  # above the ground
 MARGIN_M = 50.0  # fine terrain and LiDAR kept around the outermost tiles
@@ -324,14 +326,28 @@ def score_tile(tile: tuple[int, int]) -> np.ndarray:
     return lean_scores(meshes, gray, box[0], box[1], CITY.aerial.pixel * LEAN_STEP_PX)
 
 
-def tile_buildings(tile: tuple[int, int], path: Path) -> tuple[list[dict], list, int]:
-    """Write a tile's buildings. Returns their records, their distant shapes and the bytes written."""
+def inset_walls(b: Building, center: np.ndarray):
+    """move_walls for the houses it was measured on. Returns (whether it applies, its result or None)."""
+    if not has_eaves(b.record, b.outline.area) or np.hypot(*(center - DOWNTOWN[:2])) < DOWNTOWN[2]:
+        return False, None
+    try:
+        return True, move_walls(b.outline, b.mesh)
+    except (ValueError, shapely.errors.GEOSException):  # odd shapes keep the source's walls
+        return True, None
+
+
+def tile_buildings(tile: tuple[int, int], folder: Path) -> tuple[list[dict], list, int, dict]:
+    """Write a tile's buildings, and again with house walls moved in where any were.
+
+    Returns their records, their distant shapes, the bytes written and which houses changed.
+    """
     city, terrain = CITY, CITY.terrain
     members = [city.buildings[i] for i in city.members[tile]]
     if not members:
-        return [], [], 0
+        return [], [], 0, {"bytes": 0, "moved": 0, "unchanged": []}
     solid = [(n, i, city.buildings[i]) for n, i in enumerate(city.members[tile]) if city.buildings[i].mesh]
     meshes, blocks, far, patches = {}, [], [], []
+    inset, moved, unchanged = [], 0, []
     if solid:
         lean = photo_lean(city.scores, city.centers, np.array([i for _, i, _ in solid]))
         box = city.box(tile, COLOR_PAD_M)
@@ -345,10 +361,27 @@ def tile_buildings(tile: tuple[int, int], path: Path) -> tuple[list[dict], list,
             r["bounds"] = [[v[0], round(v[1] + base, 2), v[2]] for v in r["bounds"]]
             tank = is_tank(b.outline) and r["id"] not in city.reviewed
             r["facade"] = dict(TANK) if tank else facade_for(r, b.outline.area, color, city.reviewed, bool(city.busy[i]))
-            mesh = merge(lift(b.mesh, base), triangulate(skirt(b.outline, base, terrain)))
-            uv, info = texture_coordinates(mesh, r["height_m"], base, shift, is_house(r["height_m"], b.outline.area), not tank)
-            info = np.column_stack([info[:, 0] * 100, info[:, 1], np.full(len(uv), n), np.zeros(len(uv))])
-            meshes.setdefault(r["geometry"], []).append((n, mesh_node("", mesh, uvs=uv, info=info)))
+
+            def dressed(mesh, outline, trim=None):
+                mesh = merge(lift(mesh, base), triangulate(skirt(outline, base, terrain)))
+                house = is_house(r["height_m"], b.outline.area)
+                uv, info = texture_coordinates(mesh, r["height_m"], base, shift, house, not tank)
+                if trim:
+                    trim = lift(trim, base)
+                    plain = texture_coordinates(trim, r["height_m"], base, shift, house, windows=False)
+                    uv, info = np.concatenate([uv, plain[0]]), np.concatenate([info, plain[1]])
+                    mesh = merge(mesh, trim)
+                info = np.column_stack([info[:, 0] * 100, info[:, 1], np.full(len(uv), n), np.zeros(len(uv))])
+                return mesh_node("", mesh, uvs=uv, info=info)
+
+            node = dressed(b.mesh, b.outline)
+            meshes.setdefault(r["geometry"], []).append((n, node))
+            if r["geometry"] == "native_mesh":
+                applies, result = inset_walls(b, city.centers[i])
+                inset.append((n, dressed(*result) if result else node))
+                moved += result is not None
+                if applies and result is None:
+                    unchanged.append(r["id"])
             if b.block:
                 blocks.append((n, mesh_node("", lift(b.block, base))))
             far.append((n, far_mesh(b, base, terrain)))
@@ -362,7 +395,15 @@ def tile_buildings(tile: tuple[int, int], path: Path) -> tuple[list[dict], list,
         patches.append((n, mesh_node("", triangulate(flat_faces(b.outline, height + MISSING_Y)))))
     nodes = [join_nodes(kind, parts) for kind, parts in sorted(meshes.items())]
     nodes += [join_nodes(kind, parts) for kind, parts in (("block", blocks), ("outline_only", patches)) if parts]
-    return [b.record for b in members], far, write_glb(path, [*nodes, outline_node(members, terrain)])
+    size = write_glb(folder / "buildings.glb", [*nodes, outline_node(members, terrain)])
+    extra = 0
+    if moved:
+        # The viewer unpacks this file itself. Plain, these files would take the site past GitHub Pages' 1 GB limit.
+        plain = folder / "inset.glb"
+        write_glb(plain, [join_nodes("inset", inset)])
+        extra = (folder / "inset.bin").write_bytes(gzip.compress(plain.read_bytes(), mtime=0))
+        plain.unlink()
+    return [b.record for b in members], far, size, {"bytes": extra, "moved": moved, "unchanged": unchanged}
 
 
 def build_tile(tile: tuple[int, int]) -> dict:
@@ -373,7 +414,7 @@ def build_tile(tile: tuple[int, int]) -> dict:
     box, padded = city.box(tile), city.box(tile, PAD_M)
     west, north, east, south = box
     around = planar(padded)
-    records, far, size = tile_buildings(tile, folder / "buildings.glb")
+    records, far, size, inset = tile_buildings(tile, folder)
 
     # Ground
     decks = city.decks if city.decks.outline.intersects(around) else None
@@ -433,7 +474,7 @@ def build_tile(tile: tuple[int, int]) -> dict:
     size += write_small_json(folder / "features.json", records)
     size += write_aerial(Image.fromarray(city.aerial.crop(box)), folder)
     counts = {k: len(street_level[k]) for k in ("trees", "lamps")}
-    return {"key": folder.name, "records": records, "far": far, "bytes": size, **counts}
+    return {"key": folder.name, "records": records, "far": far, "bytes": size, "inset": inset, **counts}
 
 
 # Average wall color of each painted material, for buildings seen from afar.
@@ -631,6 +672,11 @@ def build(area: str, only: tuple[str, ...] = ()) -> None:
             "lamps_invented": sum(r["lamps"] for r in results),
         },
         "facades": {basis: sum(f["basis"] == basis for f in walls) for basis in ("reviewed", "aerial", "size")},
+        "walls_moved_in": {
+            "inset_m": INSET_M,
+            "houses": sum(r["inset"]["moved"] for r in results),
+            "kept_source_walls": sorted(i for r in results for i in r["inset"]["unchanged"]),
+        },
         "unresolved": [
             "The city footprint and road services at webgis.providenceri.gov timed out, so city names, heights "
             "and demolition codes were not compared.",
@@ -658,6 +704,12 @@ def build(area: str, only: tuple[str, ...] = ()) -> None:
                 "size_m": tile_m,
                 "step_m": STEP_M,
                 "bytes": sum(r["bytes"] for r in results),
+            },
+            "inset": {
+                "wall_m": INSET_M,
+                "houses": sum(r["inset"]["moved"] for r in results),
+                "bytes": sum(r["inset"]["bytes"] for r in results),
+                "tiles": [r["key"] for r in results if r["inset"]["moved"]],
             },
             "wide": {
                 "extent_m": list(wide_extent),

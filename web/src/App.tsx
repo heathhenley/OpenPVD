@@ -6,7 +6,7 @@ import { SKIES, type SkyName } from './sky'
 import { Stick } from './Stick'
 
 const FRAGMENT = 'b'
-const INITIAL: ViewOptions = { look: 'real', sky: 'live', shape: 'mesh', outlines: false, colorBySource: false }
+const INITIAL: ViewOptions = { look: 'real', sky: 'live', shape: 'mesh', insetWalls: false, outlines: false, colorBySource: false }
 
 function idFromUrl(): string | null {
 	return new URLSearchParams(location.hash.slice(1)).get(FRAGMENT)
@@ -160,6 +160,12 @@ export function App() {
 						</button>
 					</div>
 					{!model && <SkyPicker sky={options.sky} conditions={conditions} onChange={(sky) => change({ sky })} />}
+					{manifest.inset && !(model && blocks) && (
+						<label>
+							<input type="checkbox" checked={options.insetWalls} onChange={(e) => change({ insetWalls: e.target.checked })} />
+							Roof overhangs
+						</label>
+					)}
 					{model && (
 						<>
 							<div className="segments" role="group" aria-label="Building shape">

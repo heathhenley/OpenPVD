@@ -23,6 +23,8 @@ export interface ViewOptions {
 	look: 'real' | 'model'
 	sky: SkyName
 	shape: 'mesh' | 'block'
+	/** Stand house walls inside the roof edge instead of under it. */
+	insetWalls: boolean
 	outlines: boolean
 	colorBySource: boolean
 }
@@ -248,8 +250,8 @@ export class CityScene {
 	}
 
 	/** Thin lines that make the plain model readable, built when it is first shown. */
-	private addEdges(tile: Tile, shape: 'mesh' | 'block') {
-		const source = shape === 'mesh' ? [tile.native_mesh, tile.extrusion] : [tile.block]
+	private addEdges(tile: Tile, shape: 'mesh' | 'inset' | 'block') {
+		const source = shape === 'block' ? [tile.block] : [shape === 'inset' ? tile.inset : tile.native_mesh, tile.extrusion]
 		const lines = source.flatMap((mesh) => {
 			if (!mesh) return []
 			const edges = new THREE.EdgesGeometry(mesh.geometry, EDGE_ANGLE_DEGREES)
@@ -300,17 +302,27 @@ export class CityScene {
 		this.invalidate()
 	}
 
+	private redress(tile: Tile) {
+		this.dress(tile)
+		this.mark()
+		this.renderer.shadowMap.needsUpdate = true
+		this.invalidate()
+	}
+
 	/** Show a tile the way the current options ask for. */
 	private dress(tile: Tile) {
 		if (!this.options) return
-		const { look, shape, outlines, colorBySource } = this.options
+		const { look, shape, insetWalls, outlines, colorBySource } = this.options
 		const real = look === 'real'
 		const blocks = !real && shape === 'block'
-		for (const kind of ['native_mesh', 'extrusion'] as const) {
+		// The source's walls stay in view until the moved ones arrive.
+		if (insetWalls) void this.tiles.moveWalls(tile).then((arrived) => arrived && this.redress(tile))
+		const inset = insetWalls && !!tile.inset
+		for (const kind of ['native_mesh', 'inset', 'extrusion'] as const) {
 			const mesh = tile[kind]
 			if (!mesh) continue
-			mesh.visible = !blocks
-			mesh.material = real ? tile.facades : colorBySource ? this.bySource[kind] : this.plain
+			mesh.visible = !blocks && (kind === 'extrusion' || inset === (kind === 'inset'))
+			mesh.material = real ? tile.facades : colorBySource ? this.bySource[kind === 'extrusion' ? kind : 'native_mesh'] : this.plain
 		}
 		if (tile.block) {
 			tile.block.visible = blocks
@@ -318,9 +330,9 @@ export class CityScene {
 		}
 		if (tile.outline_only) tile.outline_only.material = this.bySource.outline_only
 		tile.furniture.visible = real
-		if (!real) tile.edges[blocks ? 'block' : 'mesh'] ??= this.addEdges(tile, blocks ? 'block' : 'mesh')
-		if (tile.edges.mesh) tile.edges.mesh.visible = !real && !blocks
-		if (tile.edges.block) tile.edges.block.visible = blocks
+		const shown = blocks ? 'block' : inset ? 'inset' : 'mesh'
+		if (!real) tile.edges[shown] ??= this.addEdges(tile, shown)
+		for (const kind of ['mesh', 'inset', 'block'] as const) if (tile.edges[kind]) tile.edges[kind].visible = !real && kind === shown
 		const lines = this.outlines.get(tile.key)
 		if (lines) lines.visible = !real && outlines
 	}
@@ -334,7 +346,7 @@ export class CityScene {
 	/** Meshes that can hold a building, as they are drawn now. */
 	private shown(key: string): Buildings[] {
 		const tile = this.tiles.loaded.get(key)
-		const all = tile ? [tile.native_mesh, tile.extrusion, tile.block, tile.outline_only] : [this.distant.get(key)]
+		const all = tile ? [tile.native_mesh, tile.inset, tile.extrusion, tile.block, tile.outline_only] : [this.distant.get(key)]
 		return all.filter((m) => m?.visible) as Buildings[]
 	}
 

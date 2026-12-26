@@ -38,6 +38,8 @@ export interface Manifest {
 	data_kind: 'real' | 'test'
 	build_id: string
 	tiles: { size_m: number; step_m: number; bytes: number }
+	/** House walls moved in from the roof edge: how far, and the tiles that have such houses. Older builds have none. */
+	inset?: { wall_m: number; houses: number; bytes: number; tiles: string[] }
 	/** Coarse terrain and one photo of the city with its surroundings. */
 	wide: { extent_m: [west: number, north: number, east: number, south: number]; step_m: number; columns: number; rows: number }
 	looks: [Facade['material'], tone: number][]
