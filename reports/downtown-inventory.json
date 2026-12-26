@@ -1,0 +1,64 @@
+{
+ "software": {
+  "gdal": "GDAL 3.10.3, released 2025/04/01",
+  "python": "3.13.5",
+  "pyproj": "3.7.2",
+  "shapely": "2.1.2"
+ },
+ "archive": {
+  "acquired": "2026-12-26T09:16:25+00:00",
+  "sha256": "6838b4b8fc6e510bf04fb559077a229389cfd0080856566c7b3d42ee03da3e65",
+  "bytes": 595102142
+ },
+ "read_near_study_area": {
+  "meshes": 236,
+  "footprints": 246
+ },
+ "source_heights_m": {
+  "null": 0,
+  "nonpositive": 0,
+  "under_2m": 1,
+  "median": 20.22,
+  "max": 121.77
+ },
+ "trace": {
+  "building_id": 5351,
+  "objectid": 455119,
+  "faces": 490,
+  "source_bounds_ftus": [
+   [
+    352190.889,
+    269940.781,
+    6.722
+   ],
+   [
+    352459.827,
+    270220.011,
+    370.147
+   ]
+  ],
+  "attribute_min_z_max_z_m": [
+   2.05,
+   123.82
+  ],
+  "mesh_z_range_in_m": [
+   2.049,
+   112.821
+  ],
+  "z_convention": "Mesh Z is absolute NAVD88 in US survey feet; min_z, max_z and height are in meters.",
+  "output_bounds_m": [
+   [
+    -87.613,
+    -0.001,
+    -210.503
+   ],
+   [
+    -5.64,
+    110.771,
+    -125.394
+   ]
+  ],
+  "triangles": 1652,
+  "outward_volume_m3": 164659
+ }
+}

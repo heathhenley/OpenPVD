@@ -1,0 +1,171 @@
+# Study area, sources and presentation settings for the downtown prototype.
+
+[area]
+id = "downtown"
+title = "Downtown Providence"
+center_lon = -71.4105
+center_lat = 41.8230
+side_m = 1000.0
+# Context is queried this far beyond the square, because whole buildings that cross the edge are kept.
+context_query_margin_m = 400.0
+
+[crs]
+# Declared by the archive: NAD83(2011) / Rhode Island (ftUS) + NAVD88 height (ftUS).
+horizontal = "EPSG:6568"
+vertical = "NAVD88 (EPSG:6360), US survey feet"
+
+[buildings]
+source_id = "rigis2022"
+title = "RIGIS Buildings 3D scene (2022)"
+vintage = "2022 LiDAR"
+page = "https://www.rigis.org/maps/6bd3d1519b8f4f8e9109fc3524c4dec0/about"
+download = "https://drive.usercontent.google.com/download?id=19ZIlzTvJLwtep9HrTEJnycC3FGXbIkpl&export=download&confirm=t"
+manual_download = "https://drive.google.com/file/d/19ZIlzTvJLwtep9HrTEJnycC3FGXbIkpl/view"
+sha256 = "6838b4b8fc6e510bf04fb559077a229389cfd0080856566c7b3d42ee03da3e65"
+mesh_layer = "Building_Models_3D"
+footprint_layer = "Building_Footprints"
+credit = "USGS, Fugro, RIGIS"
+terms = "RIGIS license: provided as is; acknowledge RIGIS and the primary producers in derived products."
+# The building traced through every step by `make inspect` (111 Westminster Street).
+trace_id = 5351
+
+[matching]
+min_iou = 0.80
+min_lead = 0.15
+
+[[context]]
+id = "coastal_waters"
+kind = "water"
+title = "RIGIS Coastal Waters (2014)"
+vintage = "2014"
+url = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/HYDRO_Coastal_Waters_2014_spf/FeatureServer/0"
+page = "https://www.arcgis.com/home/item.html?id=ab526ef72e6e494e9a3bce5d1cda1739"
+credit = "RI Statewide Planning Program, URI EDC, RIGIS"
+terms = "RIGIS license; planning and guidance use only."
+
+[[context]]
+id = "rivers_5k"
+kind = "water"
+title = "RIGIS Lakes and Ponds (1:5,000)"
+vintage = "1997 orthophotos"
+url = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/HYDRO_Lakes_and_Ponds_5k_spf/FeatureServer/1"
+page = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/HYDRO_Lakes_and_Ponds_5k_spf/FeatureServer/1"
+credit = "National Grid USA, MicroDATA GIS, RI Water Resources Board, RIDEM, RIGIS"
+terms = "RIGIS license."
+
+[[context]]
+id = "ridot_roads"
+kind = "roads"
+title = "RIDOT Roads (2016)"
+vintage = "2016, first digitized from 1997 orthophotos"
+url = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/RIDOT_Roads_2016/FeatureServer/0"
+page = "https://www.arcgis.com/home/item.html?id=30943d3301474c1abbf79912cd11b25c"
+credit = "RI Dept. of Transportation, National Grid, RI E 9-1-1, URI EDC, RIGIS"
+terms = "RIGIS license; reference, planning and guidance use only."
+# The layer mixes existing, proposed and discontinued roads and publishes no code list. Class 96 traces
+# the demolished I-195 crossing and other closed streets on the 2020 orthophoto.
+exclude_classes = [96]
+
+# Illustrative street widths in meters by RIDOT ROADCLASS.
+[road_width_m]
+1 = 14.0
+2 = 12.0
+3 = 9.0
+4 = 7.0
+
+[camera]
+# Local meters: +X east, +Y up, -Z north.
+position = [470.0, 270.0, 520.0]
+target = [-15.0, 0.0, -30.0]
+
+# Names come from this short list because the archive has none. Each point falls inside one footprint,
+# moved from the cited coordinate where that one lands on a street.
+# published_height_m is an independent check from Wikipedia and is never used to build geometry.
+[landmarks]
+source = "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_Rhode_Island"
+
+[[landmarks.items]]
+name = "Industrial National Bank Building (111 Westminster Street)"
+lon = -71.4111
+lat = 41.82455
+published_height_m = 130.5
+page = "https://en.wikipedia.org/wiki/Industrial_National_Bank_Building"
+
+[[landmarks.items]]
+name = "Providence City Hall"
+lon = -71.412725
+lat = 41.82417222
+page = "https://en.wikipedia.org/wiki/Providence_City_Hall"
+
+[[landmarks.items]]
+name = "One Financial Plaza and 15 Westminster Street"
+lon = -71.41003889
+lat = 41.82530833
+published_height_m = 125.0
+page = "https://en.wikipedia.org/wiki/One_Financial_Plaza_(Providence)"
+
+[[landmarks.items]]
+name = "50 Kennedy Plaza"
+lon = -71.41058
+lat = 41.82494
+published_height_m = 87.0
+page = "https://en.wikipedia.org/wiki/50_Kennedy_Plaza"
+
+[[landmarks.items]]
+name = "Textron Tower"
+lon = -71.40918
+lat = 41.8248972
+published_height_m = 95.0
+page = "https://en.wikipedia.org/wiki/Textron_Tower"
+
+[[landmarks.items]]
+name = "Providence Biltmore"
+lon = -71.413632
+lat = 41.824454
+page = "https://en.wikipedia.org/wiki/Providence_Biltmore"
+
+[[landmarks.items]]
+name = "Turk's Head Building"
+lon = -71.40986111
+lat = 41.82456111
+published_height_m = 66.0
+page = "https://en.wikipedia.org/wiki/Turk%27s_Head_Building"
+
+[[landmarks.items]]
+name = "Providence County Courthouse"
+lon = -71.4069
+lat = 41.82548889
+published_height_m = 66.0
+page = "https://en.wikipedia.org/wiki/Providence_County_Courthouse"
+
+[[landmarks.items]]
+name = "One Citizens Plaza"
+lon = -71.41067222
+lat = 41.82743889
+published_height_m = 55.0
+page = "https://en.wikipedia.org/wiki/One_Citizens_Plaza"
+
+[[landmarks.items]]
+name = "Providence Performing Arts Center"
+lon = -71.411962
+lat = 41.821061
+page = "https://en.wikipedia.org/wiki/Providence_Performing_Arts_Center"
+
+[[landmarks.items]]
+name = "Grace Church"
+lon = -71.413507
+lat = 41.82183
+published_height_m = 63.0
+page = "https://en.wikipedia.org/wiki/Grace_Church_(Providence,_Rhode_Island)"
+
+[[landmarks.items]]
+name = "Beneficent Congregational Church"
+lon = -71.413545
+lat = 41.82008
+page = "https://en.wikipedia.org/wiki/Beneficent_Congregational_Church"
+
+[[landmarks.items]]
+name = "Westminster Arcade block"
+lon = -71.41056889
+lat = 41.823955
+page = "https://en.wikipedia.org/wiki/Westminster_Arcade"

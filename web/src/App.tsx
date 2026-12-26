@@ -1,0 +1,199 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { type Feature, loadData, type Manifest } from './data'
+import { Details } from './Details'
+import { CityScene, COLORS, type ViewOptions } from './scene'
+
+const FRAGMENT = 'b'
+
+function idFromUrl(): string | null {
+	return new URLSearchParams(location.hash.slice(1)).get(FRAGMENT)
+}
+
+function writeUrl(id: string | null) {
+	const hash = id ? `#${new URLSearchParams({ [FRAGMENT]: id })}` : ''
+	history.replaceState(null, '', location.pathname + location.search + hash)
+}
+
+export function App() {
+	const host = useRef<HTMLDivElement>(null)
+	const city = useRef<CityScene>(null)
+	const [data, setData] = useState<{ manifest: Manifest; features: Map<string, Feature> } | null>(null)
+	const [progress, setProgress] = useState(0)
+	const [ready, setReady] = useState(false)
+	const [error, setError] = useState<string | null>(null)
+	const [notice, setNotice] = useState<string | null>(null)
+	const [selected, setSelected] = useState<Feature | null>(null)
+	const [options, setOptions] = useState<ViewOptions>({ shape: 'mesh', outlines: false, colorBySource: false })
+
+	const select = useCallback((feature: Feature | null) => {
+		city.current?.select(feature?.id ?? null)
+		setSelected(feature)
+		setNotice(null)
+		writeUrl(feature?.id ?? null)
+	}, [])
+
+	useEffect(() => {
+		let cancelled = false
+		let restore = () => {}
+		async function start() {
+			const loaded = await loadData()
+			if (cancelled) return
+			setData(loaded)
+			const scene = await CityScene.create(host.current!, loaded.manifest, loaded.features, setProgress)
+			if (cancelled) return scene.dispose()
+			city.current = scene
+			// Read by the smoke test, which measures frames and checks fixed camera poses.
+			Object.assign(window, { openpvd: scene })
+			scene.onPick = (id) => select(id ? loaded.features.get(id)! : null)
+			restore = () => {
+				const id = idFromUrl()
+				if (!id) return
+				const feature = loaded.features.get(id)
+				select(feature ?? null)
+				if (feature) scene.focus(feature.id)
+				else setNotice(`This link points to “${id}”, which is not in the current data. Pick another building to continue.`)
+			}
+			restore()
+			window.addEventListener('hashchange', restore)
+			requestAnimationFrame(() => {
+				performance.mark('openpvd-ready')
+				setReady(true)
+			})
+		}
+		start().catch((e: unknown) => {
+			if (!cancelled) setError(e instanceof Error ? e.message : String(e))
+		})
+		return () => {
+			cancelled = true
+			window.removeEventListener('hashchange', restore)
+			city.current?.dispose()
+			city.current = null
+		}
+	}, [select])
+
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => e.key === 'Escape' && select(null)
+		window.addEventListener('keydown', onKey)
+		return () => window.removeEventListener('keydown', onKey)
+	}, [select])
+
+	const change = (patch: Partial<ViewOptions>) => {
+		const next = { ...options, ...patch }
+		setOptions(next)
+		city.current?.apply(next)
+	}
+
+	const { manifest } = data ?? {}
+	const counts = manifest?.counts
+	const blocks = options.shape === 'block'
+	return (
+		<main>
+			<div ref={host} className="view" />
+
+			<header className="card title">
+				<h1>OpenPVD</h1>
+				<p>{manifest?.title ?? 'Downtown Providence'}</p>
+				{manifest?.data_kind === 'test' && <p className="badge">Test data</p>}
+				{!!counts?.outline_only && (
+					<p className="partial">
+						<i style={{ background: COLORS.outline_only }} />
+						Partial data: {counts.outline_only} of {counts.buildings} buildings have no height
+					</p>
+				)}
+			</header>
+
+			{ready && counts && (
+				<section className="card controls" aria-label="View controls">
+					<div className="segments" role="group" aria-label="Building shape">
+						<button type="button" aria-pressed={options.shape === 'mesh'} onClick={() => change({ shape: 'mesh' })}>
+							LiDAR roofs
+						</button>
+						<button type="button" aria-pressed={options.shape === 'block'} onClick={() => change({ shape: 'block' })}>
+							Simple blocks
+						</button>
+					</div>
+					{options.shape === 'block' && (
+						<p className="hint">
+							{counts.comparable} buildings compared: each footprint raised to its roof peak.
+						</p>
+					)}
+					<label>
+						<input type="checkbox" checked={options.outlines} onChange={(e) => change({ outlines: e.target.checked })} />
+						Footprint outlines
+					</label>
+					<label>
+						<input
+							type="checkbox"
+							checked={options.colorBySource}
+							onChange={(e) => change({ colorBySource: e.target.checked })}
+						/>
+						Color by source
+					</label>
+					{options.colorBySource && (
+						<ul className="key">
+							<li><i style={{ background: COLORS.native_mesh }} />3D source mesh <b>{blocks ? 0 : counts.native_mesh}</b></li>
+							<li><i style={{ background: COLORS.extrusion }} />Extruded footprint <b>{blocks ? counts.comparable : counts.extrusion}</b></li>
+							<li><i style={{ background: COLORS.outline_only }} />Height missing <b>{counts.outline_only}</b></li>
+						</ul>
+					)}
+					<button type="button" className="reset" onClick={() => city.current?.home()}>
+						Reset view
+					</button>
+				</section>
+			)}
+
+			{selected && manifest && (
+				<Details
+					feature={selected}
+					manifest={manifest}
+					onClose={() => select(null)}
+					onZoom={() => city.current?.focus(selected.id)}
+				/>
+			)}
+
+			{notice && (
+				<div className="card notice" role="status">
+					<p>{notice}</p>
+					<button
+						type="button"
+						onClick={() => {
+							setNotice(null)
+							writeUrl(null)
+						}}
+					>
+						Dismiss
+					</button>
+				</div>
+			)}
+
+			{!ready && !error && (
+				<div className="card loading" role="status">
+					<p>Loading the city</p>
+					<progress value={progress} max={1} />
+				</div>
+			)}
+			{error && (
+				<div className="card loading" role="alert">
+					<p><b>The scene could not load.</b></p>
+					<p>{error}</p>
+					<button type="button" onClick={() => location.reload()}>Try again</button>
+				</div>
+			)}
+
+			{manifest && (
+				<details className="credits">
+					<summary>Data: USGS, Fugro, RIGIS · 2022 LiDAR</summary>
+					<ul>
+						{manifest.sources.map((s) => (
+							<li key={s.id}>
+								<a href={s.page} target="_blank" rel="noreferrer">{s.title}</a>
+								{` · ${s.vintage}. ${s.credit}. ${s.terms}`}
+							</li>
+						))}
+					</ul>
+					<p>Shadows and street widths are illustrative. The ground is flat: each building sits on its own base. Build {manifest.build_id}.</p>
+				</details>
+			)}
+		</main>
+	)
+}
