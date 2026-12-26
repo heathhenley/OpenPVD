@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BuildingIndex, type Feature, getJson, type Manifest } from './data'
-import { Details } from './Details'
+import { Details, MarkDetails } from './Details'
+import { MARKER_COLORS, type Mark } from './markers'
+import { getAreas } from './records'
 import { CityScene, COLORS, type ViewOptions } from './scene'
 import { SKIES, type SkyName } from './sky'
 import { Stick } from './Stick'
+import { makeTheme, THEMES, type ThemeName } from './themes'
 
 const FRAGMENT = 'b'
-const INITIAL: ViewOptions = { look: 'real', sky: 'live', shape: 'mesh', outlines: false, colorBySource: false }
+const INITIAL: ViewOptions = { look: 'real', sky: 'live', shape: 'mesh', outlines: false, colors: null, stops: false, places: false }
 
 function idFromUrl(): string | null {
 	return new URLSearchParams(location.hash.slice(1)).get(FRAGMENT)
@@ -26,6 +29,8 @@ export function App() {
 	const [error, setError] = useState<string | null>(null)
 	const [notice, setNotice] = useState<string | null>(null)
 	const [selected, setSelected] = useState<Feature | null>(null)
+	const [mark, setMark] = useState<Mark | null>(null)
+	const [theme, setTheme] = useState<ThemeName | 'source' | ''>('')
 	const [options, setOptions] = useState<ViewOptions>(INITIAL)
 	const [walking, setWalking] = useState(false)
 	const [street, setStreet] = useState<string | null>(null)
@@ -34,6 +39,7 @@ export function App() {
 	const select = useCallback((feature: Feature | null) => {
 		city.current?.select(feature?.id ?? null)
 		setSelected(feature)
+		setMark(null)
 		setNotice(null)
 		writeUrl(feature?.id ?? null)
 	}, [])
@@ -64,6 +70,11 @@ export function App() {
 			}
 			const failed = () => setNotice('The details for this building did not load. Check your connection and try again.')
 			scene.onPick = (id) => void find(id).catch(failed)
+			scene.onMark = (mark) => {
+				latest++
+				select(null)
+				setMark(mark)
+			}
 			restore = async () => {
 				const id = idFromUrl()
 				if (!id) return
@@ -100,15 +111,49 @@ export function App() {
 		return () => window.removeEventListener('keydown', onKey)
 	}, [select])
 
+	const latestOptions = useRef(INITIAL)
 	const change = (patch: Partial<ViewOptions>) => {
-		const next = { ...options, ...patch }
+		const next = { ...latestOptions.current, ...patch }
+		latestOptions.current = next
 		setOptions(next)
 		city.current?.apply(next)
 	}
 
+	/** Data that arrives after a choice is applied only if that is still the latest choice. */
+	const choice = useRef(0)
+	const colorBy = async (name: typeof theme) => {
+		const request = ++choice.current
+		setTheme(name)
+		try {
+			const colors = name === '' || name === 'source' ? name || null : makeTheme(name, await getAreas())
+			// A map covers the walls, so it is drawn on the plain model.
+			if (request === choice.current) change({ colors, ...(name && { look: 'model' as const }) })
+		} catch {
+			if (request !== choice.current) return
+			setTheme('')
+			setNotice('The map colors did not load. Check your connection and try again.')
+		}
+	}
+	const showMarks = async (kind: Mark['kind'], on: boolean) => {
+		change({ [kind]: on })
+		if (!on) return
+		try {
+			await city.current?.loadMarkers(kind)
+			city.current?.apply(latestOptions.current)
+		} catch {
+			change({ [kind]: false })
+			setNotice('The dots did not load. Check your connection and try again.')
+		}
+	}
+	const realistic = () => {
+		choice.current++
+		setTheme('')
+		change({ look: 'real', colors: null })
+	}
+
 	const walk = async (on: boolean) => {
 		if (on) {
-			if (options.look === 'model') change({ look: 'real' })
+			if (options.look === 'model') realistic()
 			await city.current?.walk(selected)
 			// On phones the details would cover the street.
 			if (selected) select(null)
@@ -152,7 +197,7 @@ export function App() {
 						{selected && selected.geometry !== 'outline_only' ? 'Walk to this building' : 'Walk around'}
 					</button>
 					<div className="segments" role="group" aria-label="Look">
-						<button type="button" aria-pressed={!model} onClick={() => change({ look: 'real' })}>
+						<button type="button" aria-pressed={!model} onClick={realistic}>
 							Realistic
 						</button>
 						<button type="button" aria-pressed={model} onClick={() => change({ look: 'model' })}>
@@ -179,15 +224,7 @@ export function App() {
 								<input type="checkbox" checked={options.outlines} onChange={(e) => change({ outlines: e.target.checked })} />
 								Footprint outlines
 							</label>
-							<label>
-								<input
-									type="checkbox"
-									checked={options.colorBySource}
-									onChange={(e) => change({ colorBySource: e.target.checked })}
-								/>
-								Color by source
-							</label>
-							{options.colorBySource && (
+							{options.colors === 'source' && (
 								<ul className="key">
 									<li><i style={{ background: COLORS.native_mesh }} />3D source mesh <b>{(blocks ? 0 : counts.native_mesh).toLocaleString()}</b></li>
 									<li><i style={{ background: COLORS.extrusion }} />Extruded footprint <b>{(blocks ? counts.comparable : counts.extrusion).toLocaleString()}</b></li>
@@ -196,14 +233,42 @@ export function App() {
 							)}
 						</>
 					)}
+					<label className="pick">
+						Color by
+						<select value={theme} onChange={(e) => colorBy(e.target.value as typeof theme)}>
+							<option value="">Nothing</option>
+							{Object.entries(THEMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+							<option value="source">Shape source</option>
+						</select>
+					</label>
+					{options.colors && options.colors !== 'source' && (
+						<ul className="key long" aria-label="Color key">
+							{options.colors.legend.map(({ label, color, count }) => (
+								<li key={label}><i style={{ background: color }} />{label} <b>{count.toLocaleString()}</b></li>
+							))}
+						</ul>
+					)}
+					<div className="marks">
+						{([['places', 'Places'], ['stops', 'Bus stops']] as const).map(([kind, label]) => (
+							<label key={kind}>
+								<input type="checkbox" checked={options[kind]} onChange={(e) => showMarks(kind, e.target.checked)} />
+								<i className="dot" style={{ background: MARKER_COLORS[kind] }} />
+								{label}
+							</label>
+						))}
+					</div>
 					<button type="button" className="reset" onClick={() => city.current?.home()}>
 						Reset view
 					</button>
 				</section>
 			)}
 
-			{selected && manifest && (
+			{mark && (
+				<MarkDetails mark={mark} onClose={() => setMark(null)} onBuilding={(id) => city.current?.onPick(id)} />
+			)}
+			{selected && manifest && city.current && (
 				<Details
+					index={city.current.index}
 					feature={selected}
 					manifest={manifest}
 					onClose={() => select(null)}
@@ -245,7 +310,7 @@ export function App() {
 
 			{manifest && (
 				<details className="credits">
-					<summary>Data: USGS, Fugro, RIGIS, URI</summary>
+					<summary>Data: © OpenStreetMap contributors, City of Providence, RIGIS, USGS, Fugro, URI, RIPTA</summary>
 					<ul>
 						{manifest.sources.map((s) => (
 							<li key={s.id}>
@@ -258,6 +323,8 @@ export function App() {
 						Building shapes, ground and bridge heights, roofs, and tree positions and sizes come from surveys. Windows,
 						storefronts, branches and street widths are invented. Wall materials are estimated from the aerial photo
 						where it shows them and guessed elsewhere, including most house colors.
+						Property facts are the city’s own records, joined to buildings by location. They can be wrong or out of date,
+						and zoning shown here is not a legal determination.
 						Weather comes from the National Weather Service at T. F. Green Airport, or Open-Meteo. Build {manifest.build_id}.
 					</p>
 					<p>

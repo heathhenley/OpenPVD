@@ -325,8 +325,10 @@ async function exercise(name, options) {
 	await tap(await roofPoint(page, TOWER))
 	await details(page).waitFor()
 	assert.match(page.url(), new RegExp(`#b=${TOWER}$`))
+	await details(page).locator('.lots').waitFor()
+	await details(page).locator('.model summary').click()
 	const text = await details(page).innerText()
-	for (const expected of ['111 Westminster', 'Stone, checked against photos', '110.8 m · 363 ft', 'NAVD88', '2022 LiDAR', 'RIGIS Buildings']) assert.ok(text.includes(expected), expected)
+	for (const expected of ['111 Westminster', '55 Kennedy Plz', '50 Kennedy Plz', 'Downtown', 'Stone, checked against photos', '110.8 m · 363 ft', 'NAVD88', '2022 LiDAR', 'RIGIS Buildings']) assert.ok(text.includes(expected), expected)
 	await shot('selected')
 	await page.keyboard.press('Escape')
 	await details(page).waitFor({ state: 'detached' })
@@ -348,9 +350,32 @@ async function exercise(name, options) {
 	await shot('blocks')
 	await page.getByRole('button', { name: 'LiDAR roofs' }).click()
 	await page.getByLabel('Footprint outlines').check()
-	await page.getByLabel('Color by source').check()
+	await page.getByLabel('Color by').selectOption('source')
 	await settle(page)
 	await shot('overlays')
+	await page.getByLabel('Color by').selectOption('year')
+	await page.getByText('1850 to 1899').waitFor()
+	assert.deepEqual(await pose(page), home, 'coloring should keep the camera')
+	await settle(page)
+	await shot('year-built')
+
+	// Leaving the map brings the real walls back, and a dot opens its own card.
+	await page.getByRole('button', { name: 'Realistic' }).click()
+	assert.equal(await page.getByLabel('Color by').inputValue(), '')
+	await page.getByLabel('Bus stops').check()
+	const stop = await page.waitForFunction(() => {
+		for (let y = innerHeight * 0.2; y < innerHeight * 0.6; y += 5) {
+			for (let x = 5; x < innerWidth; x += 5) {
+				if (document.elementFromPoint(x, y) !== window.openpvd.renderer.domElement) continue
+				if (window.openpvd.pickMark(x, y)) return { x, y }
+			}
+		}
+	}, null, { polling: 1000 })
+	await tap(await stop.jsonValue())
+	await page.getByRole('complementary', { name: 'Bus stop' }).waitFor()
+	assert.ok(await page.locator('.routes b').count(), 'a stop should list its routes')
+	await page.keyboard.press('Escape')
+	await page.getByRole('complementary', { name: 'Bus stop' }).waitFor({ state: 'detached' })
 
 	await page.close()
 
@@ -359,7 +384,11 @@ async function exercise(name, options) {
 	assert.ok((await details(linked.page).innerText()).includes('111 Westminster'))
 	await linked.page.close()
 	const house = await open(context, `#b=${HOUSE}`)
+	await house.page.getByRole('heading', { name: '232 Adelaide Ave' }).waitFor()
+	assert.match(await details(house.page).innerText(), /Year built\s+1894[\s\S]*Elmwood[\s\S]*Ward 9[\s\S]*R-3/)
+	await details(house.page).locator('.model summary').click()
 	assert.match(await details(house.page).innerText(), /Walls\s+(Wood|Brick)/)
+	await details(house.page).locator('.model summary').click()
 	await settle(house.page)
 	await shot('house', house.page)
 	await house.page.close()

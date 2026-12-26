@@ -31,6 +31,7 @@ from pipeline.ground import (
     water_bodies,
 )
 from pipeline.lidar import NONE, find_trees
+from pipeline.records import building_of, describe_lot, field_cards, link_lots
 from pipeline.scene import assemble
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -308,6 +309,43 @@ def test_wall_material_says_where_it_came_from():
     house = facade_for({**record, "height_m": 9.0}, 120, None, {})
     assert (house["material"], house["basis"], house["shops"]) == ("wood", "size", False)
     assert is_tank(shapely.Point(0, 0).buffer(12, quad_segs=3)) and not is_tank(shapely.box(0, 0, 20, 20))
+
+
+def test_buildings_link_to_every_lot_they_stand_on():
+    lots = np.array([shapely.box(0, 0, 20, 30), shapely.box(20, 0, 40, 30), shapely.box(40, 0, 60, 30)])
+    outlines = np.array([
+        shapely.box(5, 5, 32, 15),  # attached houses: 150 m2 on the first lot, 120 m2 on the second
+        shapely.box(25, 20, 41, 28),  # crosses the line by 8 m2, a drafting error
+        shapely.box(100, 0, 110, 10),  # no lot
+    ])
+    assert link_lots(outlines, lots) == [[0, 1], [1], []]
+
+
+def test_lot_records_add_up_condos_and_ignore_codes():
+    def parcel(floors, area):
+        return {"ParcAddress": "1 A St", "YearBuilt": "1890", "NumFloors": floors, "NumUnits": "1", "LivingArea": area}
+
+    def tax(address, use, value):
+        return {"formated_address": address, "class_descrip": use, "total_assmt": value}
+
+    units = [tax("1 A St Unit 1", "Residential Condo", "100"), tax("1 A St Unit 2", "Residential Condo", "250")]
+    condo, group = describe_lot([parcel("1", "700"), parcel("1", "900")], units, None)
+    assert (condo, group) == ({"address": "1 A St", "use": "Residential condo", "year": 1890, "units": 2, "value": 350}, "Condo")
+    house, _ = describe_lot([parcel("1-SAF", "")], [], "card.pdf")
+    assert house == {"address": "1 A St", "year": 1890, "units": 1, "card": "card.pdf"}
+
+
+def test_field_cards_key_like_the_tax_roll():
+    row = {"plat": "45", "lot": "21", "card_image": {"url": "http://x/plat45-lot21 22-1.pdf"}}
+    assert field_cards([row, {"plat": "1"}]) == {"045-0021": "https://x/plat45-lot21%2022-1.pdf"}
+
+
+def test_a_campus_is_not_in_the_building_at_its_center():
+    outlines = np.array([shapely.box(40, 40, 60, 60)])
+    tree = shapely.STRtree(outlines)
+    assert building_of(shapely.box(0, 0, 100, 100), outlines, tree) is None
+    assert building_of(shapely.box(38, 38, 60, 60), outlines, tree) == 0
+    assert building_of(shapely.Point(50, 50), outlines, tree) == 0
 
 
 def read_glb(path):

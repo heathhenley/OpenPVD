@@ -5,9 +5,12 @@ import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { type BuildingIndex, DATA_URL, type Feature, getHeights, type Manifest } from './data'
+import { Markers, type Mark } from './markers'
 import { Materials } from './materials'
+import { getPlaces, getStops } from './records'
 import { Sky, type SkyName } from './sky'
 import { Terrain } from './terrain'
+import type { Theme } from './themes'
 import { type Buildings, type Part, type Tile, Tiles } from './tiles'
 import { Walker } from './walk'
 
@@ -24,10 +27,15 @@ export interface ViewOptions {
 	sky: SkyName
 	shape: 'mesh' | 'block'
 	outlines: boolean
-	colorBySource: boolean
+	/** On the plain model: where each building's shape comes from, or a map of public records. */
+	colors: 'source' | Theme | null
+	stops: boolean
+	places: boolean
 }
 
 const TAP_TOLERANCE_PX = 6
+/** A dot this far behind the wall under the pointer still counts, since dots float above roofs. */
+const MARKER_DEPTH_M = 15
 const EDGE_ANGLE_DEGREES = 30
 const FOCUS_MIN_RISE = 0.85
 const WALK_SHADOW_M = 170
@@ -59,6 +67,7 @@ function surface(color: string, offset = 0, more: THREE.MeshStandardMaterialPara
 
 export class CityScene {
 	onPick: (id: string | null) => void = () => {}
+	onMark: (mark: Mark) => void = () => {}
 	onStreet: (name: string | null) => void = () => {}
 	readonly renderer: THREE.WebGLRenderer
 	readonly camera = new THREE.PerspectiveCamera(38, 1, 5, 20000)
@@ -75,6 +84,8 @@ export class CityScene {
 	// Distant buildings share corners between walls and roof, so their shading comes from the surface itself.
 	private readonly plainDistant = surface('#f0ede6', 0, { flatShading: true })
 	private readonly sourceDistant = surface(COLORS.native_mesh, 0, { flatShading: true })
+	private readonly themed = surface('#ffffff', 0, { vertexColors: true })
+	private readonly themedDistant = surface('#ffffff', 0, { vertexColors: true, flatShading: true })
 	/** Drawn over the chosen building, whether it is close or far. */
 	private readonly tintedPick = surface(COLORS.selected, -2, { transparent: true, opacity: 0.55, flatShading: true })
 	private readonly solidPick = surface(COLORS.selected, -2, { flatShading: true })
@@ -91,6 +102,7 @@ export class CityScene {
 	private readonly outlines = new Map<string, LineSegments2>()
 	readonly sky: Sky
 	readonly walker: Walker
+	private readonly markers: Markers
 	tiles!: Tiles
 	private readonly realOnly = new THREE.Group()
 	private water?: Buildings
@@ -134,6 +146,8 @@ export class CityScene {
 
 		this.sky = new Sky(this.scene, this.renderer, lite, this.relight)
 		this.walker = new Walker(this.camera, this.renderer.domElement, terrain, this.invalidate)
+		this.markers = new Markers(terrain)
+		this.scene.add(this.markers.group)
 		this.addSetting()
 		this.listenForTaps()
 		this.observer = new ResizeObserver(this.resize)
@@ -289,9 +303,13 @@ export class CityScene {
 		this.materials.setPlain(!real)
 		if (this.water) this.water.material = real ? this.materials.water : this.plainWater
 		if (this.decks) this.decks.material = real ? this.materials.deck : this.plain
-		for (const mesh of this.distant.values()) {
-			mesh.material = real ? this.materials.distant : options.colorBySource ? this.sourceDistant : this.plainDistant
+		const { colors } = options
+		for (const [key, mesh] of this.distant) {
+			mesh.material = real ? this.materials.distant : colors === 'source' ? this.sourceDistant : colors ? this.themedDistant : this.plainDistant
+			this.paint(mesh, key, real || colors === 'source' ? null : colors)
 		}
+		this.markers.show('stops', options.stops)
+		this.markers.show('places', options.places)
 		for (const tile of this.tiles.loaded.values()) this.dress(tile)
 		this.mark()
 		const sky = real ? options.sky : null
@@ -303,18 +321,21 @@ export class CityScene {
 	/** Show a tile the way the current options ask for. */
 	private dress(tile: Tile) {
 		if (!this.options) return
-		const { look, shape, outlines, colorBySource } = this.options
+		const { look, shape, outlines, colors } = this.options
+		const theme = colors === 'source' ? null : colors
 		const real = look === 'real'
 		const blocks = !real && shape === 'block'
 		for (const kind of ['native_mesh', 'extrusion'] as const) {
 			const mesh = tile[kind]
 			if (!mesh) continue
 			mesh.visible = !blocks
-			mesh.material = real ? tile.facades : colorBySource ? this.bySource[kind] : this.plain
+			mesh.material = real ? tile.facades : theme ? this.themed : colors ? this.bySource[kind] : this.plain
+			if (theme && !real) this.paint(mesh, tile.key, theme)
 		}
 		if (tile.block) {
 			tile.block.visible = blocks
-			tile.block.material = colorBySource ? this.bySource.extrusion : this.plain
+			tile.block.material = theme ? this.themed : colors ? this.bySource.extrusion : this.plain
+			if (theme && blocks) this.paint(tile.block, tile.key, theme)
 		}
 		if (tile.outline_only) tile.outline_only.material = this.bySource.outline_only
 		tile.furniture.visible = real
@@ -323,6 +344,34 @@ export class CityScene {
 		if (tile.edges.block) tile.edges.block.visible = blocks
 		const lines = this.outlines.get(tile.key)
 		if (lines) lines.visible = !real && outlines
+	}
+
+	/** Give every building in a mesh its color on a map, or its own colors back. */
+	private paint(mesh: Buildings, key: string, theme: Theme | null) {
+		const { geometry, userData } = mesh
+		if ((userData.theme ?? null) === theme) return
+		userData.theme = theme
+		// The distant city already has wall colors, which return with the realistic look.
+		userData.walls ??= geometry.getAttribute('color') ?? null
+		if (!theme) {
+			if (userData.walls) geometry.setAttribute('color', userData.walls)
+			return
+		}
+		const corners = geometry.index!
+		const map: THREE.BufferAttribute = (userData.map ??= new THREE.BufferAttribute(new Uint8Array(geometry.getAttribute('position').count * 3), 3, true))
+		const color = new THREE.Color()
+		for (const [number, start, count] of userData.parts as Part[]) {
+			color.set(theme.color(key, number))
+			for (let i = start; i < start + count; i++) map.setXYZ(corners.getX(i), color.r, color.g, color.b)
+		}
+		map.needsUpdate = true
+		geometry.setAttribute('color', map)
+	}
+
+	/** Load a set of markers once, before the options that show it are applied. */
+	async loadMarkers(kind: Mark['kind']) {
+		const marks: Mark[] = kind === 'stops' ? (await getStops()).map((at) => ({ kind: 'stops', at })) : (await getPlaces()).map((at) => ({ kind: 'places', at }))
+		if (!this.markers.has(kind)) this.markers.add(marks)
 	}
 
 	select(id: string | null) {
@@ -518,13 +567,28 @@ export class CityScene {
 			(e) => {
 				const tap = start?.id === e.pointerId && Math.hypot(e.clientX - start.x, e.clientY - start.y) <= TAP_TOLERANCE_PX
 				start = null
-				if (tap) this.onPick(this.pick(e.clientX, e.clientY))
+				if (!tap) return
+				const mark = this.pickMark(e.clientX, e.clientY)
+				if (mark) this.onMark(mark)
+				else this.onPick(this.pick(e.clientX, e.clientY))
 			},
 			{ signal },
 		)
 	}
 
+	private pickMark(clientX: number, clientY: number): Mark | null {
+		const { left, top, width, height } = this.renderer.domElement.getBoundingClientRect()
+		const limit = (this.hit(clientX, clientY)?.distance ?? Infinity) + MARKER_DEPTH_M
+		return this.markers.pick(clientX - left, clientY - top, width, height, this.camera, limit)
+	}
+
 	private pick(clientX: number, clientY: number): string | null {
+		const hit = this.hit(clientX, clientY)
+		return hit && this.index.id(hit.key, hit.number)
+	}
+
+	/** The nearest building under a point on the screen. */
+	private hit(clientX: number, clientY: number) {
 		const rect = this.renderer.domElement.getBoundingClientRect()
 		const pointer = new THREE.Vector2(
 			((clientX - rect.left) / rect.width) * 2 - 1,
@@ -538,7 +602,7 @@ export class CityScene {
 		if (!hit) return null
 		const corner = hit.faceIndex! * 3
 		const part = (hit.object.userData.parts as Part[]).find(([, start, count]) => corner >= start && corner < start + count)
-		return part ? this.index.id(targets.get(hit.object)!, part[0]) : null
+		return part ? { key: targets.get(hit.object)!, number: part[0], distance: hit.distance } : null
 	}
 
 	private readonly resize = () => {
@@ -599,6 +663,7 @@ export class CityScene {
 		this.controls.dispose()
 		this.walker.dispose()
 		this.tiles?.dispose()
+		this.markers.dispose()
 		this.sky.dispose()
 		this.renderer.dispose()
 		this.renderer.domElement.remove()

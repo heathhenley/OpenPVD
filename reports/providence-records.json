@@ -1,0 +1,19 @@
+{
+ "buildings": 40668,
+ "on_a_lot": 40436,
+ "on_several_lots": 4324,
+ "minor_buildings": 8171,
+ "with_year_built": 39639,
+ "with_assessed_value": 40323,
+ "with_1940_card": 33687,
+ "in_a_neighborhood": 40539,
+ "in_a_ward": 40539,
+ "in_a_zone": 40541,
+ "in_a_historic_district": 1980,
+ "lots": 40161,
+ "lots_on_the_tax_roll": 39990,
+ "tax_records_without_a_lot": 287,
+ "bus_stops": 930,
+ "places": 1482,
+ "places_in_a_building": 1130
+}

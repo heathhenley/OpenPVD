@@ -1,6 +1,6 @@
 AREA ?= providence
 
-.PHONY: setup inspect data dev test smoke build preview deploy
+.PHONY: setup inspect data records dev test smoke build preview deploy
 
 setup:
 	uv sync --locked
@@ -11,6 +11,12 @@ inspect:
 
 data:
 	uv run python -m pipeline.build $(AREA)
+	uv run python -m pipeline.records $(AREA)
+
+# Refresh only the property records, zoning, stops and places, without rebuilding the 3D city.
+records:
+	rm -rf data/raw/records
+	uv run python -m pipeline.records $(AREA)
 
 dev:
 	npm --prefix web run dev

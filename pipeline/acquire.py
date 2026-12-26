@@ -140,7 +140,7 @@ def arcgis_layer(source: dict, bounds, wkid: int) -> tuple[list[dict], dict]:
     request_bounds = [round(b, 3) for b in bounds]
     if cached.exists() and note.exists():
         meta = json.loads(note.read_text())
-        if meta["bounds"] == request_bounds and meta["url"] == source["url"]:
+        if (meta["bounds"], meta["url"], meta.get("fields")) == (request_bounds, source["url"], source.get("fields")):
             return json.loads(cached.read_text())["features"], meta
 
     layer = get_json(source["url"])
@@ -158,9 +158,8 @@ def arcgis_layer(source: dict, bounds, wkid: int) -> tuple[list[dict], dict]:
     size = min(BATCH, layer["maxRecordCount"])
     for i in range(0, len(ids), size):
         batch = ids[i : i + size]
-        page = get_json(
-            query, f="geojson", objectIds=",".join(map(str, batch)), outFields="*", outSR=4326, returnGeometry="true"
-        )
+        wanted = {"objectIds": ",".join(map(str, batch)), "outFields": source.get("fields", "*")}
+        page = get_json(query, f="geojson", outSR=4326, returnGeometry="true", **wanted)
         if page.get("exceededTransferLimit") or page.get("properties", {}).get("exceededTransferLimit"):
             raise RuntimeError(f"{source['id']}: transfer limit exceeded")
         features += page["features"]
@@ -173,6 +172,7 @@ def arcgis_layer(source: dict, bounds, wkid: int) -> tuple[list[dict], dict]:
     meta = {
         "url": source["url"],
         "bounds": request_bounds,
+        "fields": source.get("fields"),
         "acquired": now(),
         "count": len(features),
         "source_crs": layer["extent"]["spatialReference"],

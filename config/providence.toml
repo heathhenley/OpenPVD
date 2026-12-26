@@ -126,6 +126,101 @@ terms = "Public domain."
 # The finest octree level read: about one point per square meter. Each further level doubles the download.
 depth = 9
 
+# Public records about the buildings, joined to them by `python -m pipeline.records` after the 3D build.
+# Owner names and mailing addresses are never requested.
+[records.parcels]
+id = "parcels"
+title = "Providence parcels with assessor data (2026)"
+vintage = "December 2026"
+url = "https://services6.arcgis.com/wv9mHoqblhTsnqdG/arcgis/rest/services/Parcel_Zoning_FL/FeatureServer/0"
+page = "https://www.arcgis.com/home/item.html?id=41ccf74c50ab494cb2931015e26be646"
+credit = "City of Providence GIS and Tax Assessor"
+terms = "The city states no license."
+fields = "OBJECTID,PIN,PROPID,ParcAddress,MuniUseCodeDesc,YearBuilt,NumFloors,NumUnits,LivingArea"
+
+[records.tax_roll]
+id = "tax_roll"
+title = "2026 Property Tax Roll"
+vintage = "Fiscal year 2026"
+url = "https://data.providenceri.gov/resource/p9dd-mw2m.json"
+page = "https://data.providenceri.gov/d/p9dd-mw2m"
+credit = "City of Providence Tax Assessor"
+terms = "Public domain."
+fields = "tax_map,class_descrip,formated_address,total_assmt"
+
+[records.field_cards]
+id = "field_cards"
+title = "1940 City Field Assessment Records"
+vintage = "1940"
+url = "https://data.providenceri.gov/resource/2pca-62ru.json"
+page = "https://data.providenceri.gov/d/2pca-62ru"
+credit = "Residential Assessment Records, RG131.3, Providence City Archives"
+terms = "Public domain."
+fields = "plat,lot,card_image"
+
+[records.zoning]
+id = "zoning"
+title = "Providence base zoning (2026)"
+vintage = "December 2026"
+url = "https://services6.arcgis.com/wv9mHoqblhTsnqdG/arcgis/rest/services/Parcel_Zoning_FL/FeatureServer/12"
+page = "https://www.arcgis.com/home/item.html?id=41ccf74c50ab494cb2931015e26be646"
+credit = "City of Providence GIS"
+terms = "The city states no license. Not a legal zoning determination."
+
+[records.historic]
+id = "historic"
+title = "Providence local historic districts (2026)"
+vintage = "December 2026"
+url = "https://services6.arcgis.com/wv9mHoqblhTsnqdG/arcgis/rest/services/Parcel_Zoning_FL/FeatureServer/8"
+page = "https://www.arcgis.com/home/item.html?id=41ccf74c50ab494cb2931015e26be646"
+credit = "City of Providence GIS"
+terms = "The city states no license."
+
+[records.neighborhoods]
+id = "neighborhoods"
+title = "Providence neighborhoods"
+vintage = "December 2026"
+url = "https://services6.arcgis.com/wv9mHoqblhTsnqdG/arcgis/rest/services/Neighborhoods/FeatureServer/0"
+page = "https://www.arcgis.com/home/item.html?id=d18516adef174becb71099ce5836c65a"
+credit = "City of Providence GIS"
+terms = "The city states no license."
+
+[records.wards]
+id = "wards"
+title = "Providence City Council wards"
+vintage = "December 2026"
+url = "https://services6.arcgis.com/wv9mHoqblhTsnqdG/arcgis/rest/services/City_Council_Wards/FeatureServer/0"
+page = "https://www.arcgis.com/home/item.html?id=edd261014a7f4960a88c52b2f3621b24"
+credit = "City of Providence GIS"
+terms = "The city states no license."
+
+[records.stops]
+id = "ripta_stops"
+title = "RIPTA Bus Stops (October 2026)"
+vintage = "October 2026"
+url = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/TRANS_RIPTA_Bus_Stops_2024/FeatureServer/0"
+page = "https://www.arcgis.com/home/item.html?id=598b0710c40048009f288098d3a17c3c"
+credit = "Rhode Island Public Transit Authority, URI EDC, RIGIS"
+terms = "RIGIS license."
+
+[records.routes]
+id = "ripta_routes"
+title = "RIPTA Bus Routes (October 2026)"
+vintage = "October 2026"
+url = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/TRANS_RIPTA_Bus_Routes_2024/FeatureServer/2"
+page = "https://www.arcgis.com/home/item.html?id=1c149cad5ecc4940873220a5a1677f58"
+credit = "Rhode Island Public Transit Authority, URI EDC, RIGIS"
+terms = "RIGIS license."
+
+[records.places]
+id = "osm_places"
+title = "OpenStreetMap places"
+vintage = "December 2026"
+url = "https://download.geofabrik.de/north-america/us/rhode-island-latest.osm.pbf"
+page = "https://www.openstreetmap.org/copyright"
+credit = "© OpenStreetMap contributors, extract by Geofabrik"
+terms = "Open Database License (ODbL)."
+
 [camera]
 # Local meters: +X east, +Y up, -Z north.
 position = [470.0, 275.0, 520.0]
