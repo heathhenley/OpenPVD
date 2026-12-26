@@ -1,6 +1,8 @@
 # OpenPVD
 
-Claude copy [opencambridge](https://github.com/burhanazeem/open-cambridge) but for pvd
+"Claude copy [OpenCambridge](https://github.com/burhanazeem/open-cambridge) but for PVD"
+
+Still just a few prompts old, was just curious what it would look like - but if it's cool might take it further
 
 https://heathhenley.dev/OpenPVD/
 
