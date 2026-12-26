@@ -8,8 +8,8 @@ import numpy as np
 import pyproj
 import shapely
 
-from .acquire import ROOT, geodatabase, load_config, study_square, write_json
-from .build import load_buildings
+from .acquire import ROOT, geodatabase, load_config, scene_origin, write_json
+from .build import city_boundary, load_buildings
 from .geometry import FT_US, parse_surfaces
 from .scene import convert_mesh
 
@@ -23,8 +23,9 @@ def inspect(area: str) -> None:
     ).stdout
     (ROOT / f"reports/{area}-ogrinfo.txt").write_text(listing.replace(str(ROOT) + "/", ""))
 
-    origin, _ = study_square(config)
-    meshes, footprints, _ = load_buildings(config)
+    origin = scene_origin(config)
+    boundary, _ = city_boundary(config["boundary"], origin, config["crs"]["horizontal"])
+    meshes, footprints, _ = load_buildings(config, boundary, origin)
     row = next(r for r in meshes if r["BuildingID"] == source["trace_id"])
     faces = parse_surfaces(row["wkb"])
     points = np.concatenate([ring for rings in faces for ring in rings])
@@ -38,7 +39,7 @@ def inspect(area: str) -> None:
             "shapely": shapely.__version__,
         },
         "archive": provenance,
-        "read_near_study_area": {"meshes": len(meshes), "footprints": len(footprints)},
+        "read_around_the_city": {"meshes": len(meshes), "footprints": len(footprints)},
         "source_heights_m": {
             "null": sum(r["height"] is None for r in meshes),
             "nonpositive": sum(h <= 0 for h in heights),

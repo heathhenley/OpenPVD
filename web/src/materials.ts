@@ -1,10 +1,10 @@
 import * as THREE from 'three'
-import { DATA_URL, type Facade, type Manifest } from './data'
+import { type BuildingIndex, type Facade, getImage, type Manifest } from './data'
 import { facadeCanvas } from './vendor/open-cambridge/facades.js'
 
 const TILE = { width: 384, height: 512 }
 const SHOP_LAYERS = 4 // three window bays, then a door
-const HIGHLIGHT = '#f4511e'
+const STREET_PX = 1000 // per tile, half a meter each
 
 type Uniforms = Record<string, THREE.IUniform>
 
@@ -31,34 +31,59 @@ function patch(
 	return material
 }
 
-// The aerial photo comes in four tiles. Gradients are taken before the tile is chosen, so seams stay invisible.
+// Loaded tiles keep their pictures in texture arrays, and uIndex says which layer holds which tile. A surface
+// asks by position in local meters, so a roof that reaches into the next tile still finds its photo there.
+// Gradients are taken before the layer is chosen, so seams stay invisible.
 const AERIAL = `
-	uniform sampler2D uAerial[4];
-	vec3 aerialRaw(vec2 uv){
-		vec2 t = clamp(uv, 0., .99999) * 2., f = fract(t), dx = dFdx(uv) * 2., dy = dFdy(uv) * 2.;
-		if (t.y < 1.) return t.x < 1. ? textureGrad(uAerial[0], f, dx, dy).rgb : textureGrad(uAerial[1], f, dx, dy).rgb;
-		return t.x < 1. ? textureGrad(uAerial[2], f, dx, dy).rgb : textureGrad(uAerial[3], f, dx, dy).rgb;
+	precision highp sampler2DArray;
+	uniform sampler2DArray uAerial;
+	uniform sampler2D uIndex, uWide;
+	uniform vec4 uGrid, uArea;
+	// Position inside the tile from 0 to 1, then its layer, or -1 while it is not loaded.
+	vec3 place(vec2 at){
+		vec2 t = (at - uGrid.xy) / uGrid.z, c = floor(t);
+		ivec2 size = textureSize(uIndex, 0);
+		if (any(lessThan(c, vec2(0.))) || c.x >= float(size.x) || c.y >= float(size.y)) return vec3(0., 0., -1.);
+		return vec3(t - c, floor(texelFetch(uIndex, ivec2(c), 0).r * 255. + .5) - 1.);
+	}
+	vec3 aerialRaw(vec2 at){
+		vec2 dx = dFdx(at), dy = dFdy(at);
+		vec3 p = place(at);
+		if (p.z >= 0.) return textureGrad(uAerial, p, dx / uGrid.z, dy / uGrid.z).rgb;
+		return textureGrad(uWide, (at - uArea.xy) / uArea.zw, dx / uArea.zw, dy / uArea.zw).rgb;
 	}
 	// The photo was exposed for people looking down, so tone it down to an ordinary surface color.
-	vec3 aerial(vec2 uv){ return aerialRaw(uv) * .82; }
+	vec3 aerial(vec2 at){ return aerialRaw(at) * .82; }
 	float luma(vec3 c){ return dot(c, vec3(.2126, .7152, .0722)); }
 	float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 `
 
-const loadImage = async (file: string) => {
-	const image = new Image()
-	image.src = DATA_URL + file
-	await image.decode()
-	return image
-}
-
-function imageTexture(image: TexImageSource, colorSpace: THREE.ColorSpace, anisotropy: number) {
-	const texture = new THREE.Texture(image as HTMLImageElement)
+function imageTexture(image: ImageBitmap, colorSpace: THREE.ColorSpace, anisotropy: number) {
+	const texture = new THREE.Texture(image)
 	texture.colorSpace = colorSpace
 	texture.flipY = false // rows run north to south, like Z
 	texture.anisotropy = anisotropy
 	texture.needsUpdate = true
 	return texture
+}
+
+/** Room for one picture per loaded tile, filled in later. */
+function emptyLayers(size: number, layers: number, colorSpace: THREE.ColorSpace, anisotropy: number) {
+	const texture = new THREE.DataArrayTexture(null, size, size, layers)
+	texture.colorSpace = colorSpace
+	texture.magFilter = THREE.LinearFilter
+	texture.minFilter = THREE.LinearMipmapLinearFilter
+	texture.generateMipmaps = true
+	texture.anisotropy = anisotropy
+	texture.source.dataReady = false
+	texture.needsUpdate = true
+	return texture
+}
+
+export interface TilePictures {
+	aerial: ImageBitmap
+	streets: ImageBitmap
+	markings: ImageBitmap
 }
 
 /** Tiling speckle: fine grit in red, blotches in green. */
@@ -164,70 +189,123 @@ export interface Lights {
 	wet: THREE.IUniform<number>
 }
 
-/** Every surface of the realistic view. Materials share textures, so buildings with one look share one material. */
+/** Every surface of the realistic view. */
 export class Materials {
 	readonly ground: THREE.MeshStandardMaterial
+	readonly wideGround: THREE.MeshStandardMaterial
 	readonly deck: THREE.MeshStandardMaterial
 	readonly water: THREE.MeshStandardMaterial
 	readonly banks: THREE.MeshStandardMaterial
+	/** The glowing head of a street lamp. */
+	readonly lampHead: THREE.MeshStandardMaterial
+	/** Buildings in tiles that are not loaded. */
+	readonly distant: THREE.MeshStandardMaterial
 	private readonly plainGround = { value: 0 }
 	private readonly time = { value: 0 }
-	private readonly tiles: { value: THREE.Texture[] }
+	private readonly shared: Uniforms
 	private readonly walls: THREE.DataArrayTexture
 	private readonly layers = new Map<string, number>()
 	private readonly averages = new Map<string, THREE.Vector3>()
-	private readonly facades = new Map<string, THREE.MeshStandardMaterial>()
+	private readonly index: THREE.DataTexture
+	private readonly origin: [column: number, row: number]
+	private readonly pictures: Record<keyof TilePictures, THREE.DataArrayTexture>
+	private readonly slots: (string | null)[]
 
 	private constructor(
 		manifest: Manifest,
-		looks: Facade[],
-		aerials: HTMLImageElement[],
-		streets: HTMLImageElement,
-		markings: HTMLImageElement,
-		private readonly anisotropy: number,
-		lite: boolean,
+		keys: string[],
+		wide: ImageBitmap,
+		wideWater: ImageBitmap,
+		private readonly renderer: THREE.WebGLRenderer,
+		private readonly lite: boolean,
 		private readonly lights: Lights,
 	) {
-		this.tiles = { value: aerials.map((i) => imageTexture(i, THREE.SRGBColorSpace, anisotropy)) }
-		this.walls = this.paintWalls(looks, lite ? 2 : 1)
-		const grain = { value: grainTexture() }
-		const [west, north, east, south] = manifest.study.ground_local_m
-		const shared: Uniforms = {
-			uAerial: this.tiles,
-			uGrain: grain,
-			uStreets: { value: imageTexture(streets, THREE.NoColorSpace, anisotropy) },
-			uMarkings: { value: imageTexture(markings, THREE.NoColorSpace, anisotropy) },
+		const anisotropy = Math.min(lite ? 4 : 8, renderer.capabilities.getMaxAnisotropy())
+		this.slots = Array.from({ length: lite ? 9 : 14 }, () => null)
+		this.walls = this.paintWalls(manifest.looks, lite ? 2 : 1, anisotropy)
+		const cells = keys.map((k) => k.split('_').map(Number))
+		const [columns, rows] = [0, 1].map((k) => cells.map((c) => c[k]))
+		this.origin = [Math.min(...columns), Math.min(...rows)]
+		const [width, height] = [Math.max(...columns) - this.origin[0] + 1, Math.max(...rows) - this.origin[1] + 1]
+		this.index = new THREE.DataTexture(new Uint8Array(width * height), width, height, THREE.RedFormat)
+		this.index.unpackAlignment = 1
+		this.index.needsUpdate = true
+		const layers = (size: number, space: THREE.ColorSpace) => emptyLayers(size, this.slots.length, space, anisotropy)
+		this.pictures = {
+			aerial: layers(lite ? 1024 : 2048, THREE.SRGBColorSpace),
+			streets: layers(STREET_PX, THREE.NoColorSpace),
+			markings: layers(STREET_PX, THREE.NoColorSpace),
+		}
+		const [west, north, east, south] = manifest.wide.extent_m
+		const size = manifest.tiles.size_m
+		this.shared = {
+			uAerial: { value: this.pictures.aerial },
+			uStreets: { value: this.pictures.streets },
+			uMarkings: { value: this.pictures.markings },
+			uIndex: { value: this.index },
+			uGrid: { value: new THREE.Vector4(this.origin[0] * size, this.origin[1] * size, size, 0) },
+			uWide: { value: imageTexture(wide, THREE.SRGBColorSpace, anisotropy) },
+			uWideWater: { value: imageTexture(wideWater, THREE.NoColorSpace, 1) },
 			uArea: { value: new THREE.Vector4(west, north, east - west, south - north) },
+			uGrain: { value: grainTexture() },
 			uPlain: this.plainGround,
 			uWet: lights.wet,
 			uNight: lights.night,
 			uTime: this.time,
 		}
-		this.ground = this.groundMaterial(shared, true)
-		this.deck = this.groundMaterial(shared, false)
-		this.water = this.waterMaterial(shared)
-		this.banks = this.bankMaterial(shared)
+		this.ground = this.groundMaterial(true)
+		this.deck = this.groundMaterial(false)
+		this.wideGround = this.wideGroundMaterial()
+		this.water = this.waterMaterial()
+		this.banks = this.bankMaterial()
+		this.lampHead = this.lampMaterial()
+		this.distant = this.distantMaterial()
 	}
 
-	static async load(manifest: Manifest, looks: Facade[], renderer: THREE.WebGLRenderer, lite: boolean, lights: Lights) {
-		const aerial = (name: string) => Promise.all([0, 1, 2, 3].map((i) => loadImage(`${name}-${i}.jpg`)))
-		const [aerials, streets, markings] = await Promise.all([
-			aerial('aerial-lite'),
-			loadImage('streets.png'),
-			loadImage('markings.png'),
-		])
-		const anisotropy = Math.min(lite ? 4 : 8, renderer.capabilities.getMaxAnisotropy())
-		const materials = new Materials(manifest, looks, aerials, streets, markings, anisotropy, lite, lights)
-		return { materials, sharpen: lite ? async () => {} : async () => materials.replaceAerial(await aerial('aerial')) }
+	static async load(manifest: Manifest, index: BuildingIndex, renderer: THREE.WebGLRenderer, lite: boolean, lights: Lights) {
+		const [wide, water] = await Promise.all([getImage(lite ? 'wide-lite.jpg' : 'wide.jpg'), getImage('wide-water.png')])
+		return new Materials(manifest, index.keys, wide, water, renderer, lite, lights)
 	}
 
-	private replaceAerial(images: HTMLImageElement[]) {
-		for (const old of this.tiles.value) old.dispose()
-		this.tiles.value = images.map((i) => imageTexture(i, THREE.SRGBColorSpace, this.anisotropy))
+	/** How many tiles fit at once. */
+	get capacity() {
+		return this.slots.length
+	}
+
+	loadPictures = async (key: string): Promise<TilePictures> => {
+		const [aerial, streets, markings] = await Promise.all(
+			[this.lite ? 'aerial-lite.jpg' : 'aerial.jpg', 'streets.png', 'markings.png'].map((f) => getImage(`tiles/${key}/${f}`)),
+		)
+		return { aerial, streets, markings }
+	}
+
+	/** Move a tile's pictures to the graphics card. From here on its ground and roofs are drawn sharply. */
+	show(key: string, pictures: TilePictures) {
+		const slot = this.slots.indexOf(null)
+		if (slot < 0) throw new Error('No room for another tile')
+		this.slots[slot] = key
+		for (const name of ['aerial', 'streets', 'markings'] as const) {
+			const picture = new THREE.Texture(pictures[name])
+			this.renderer.copyTextureToTexture(picture, this.pictures[name], null, new THREE.Vector3(0, 0, slot))
+			pictures[name].close()
+		}
+		this.point(key, slot + 1)
+	}
+
+	hide(key: string) {
+		this.slots[this.slots.indexOf(key)] = null
+		this.point(key, 0)
+	}
+
+	private point(key: string, value: number) {
+		const [column, row] = key.split('_').map(Number)
+		const { data, width } = this.index.image
+		;(data as Uint8Array)[(row - this.origin[1]) * width + column - this.origin[0]] = value
+		this.index.needsUpdate = true
 	}
 
 	/** Pack the wall tiles in use into one array texture: window and blank for each look, then storefronts. */
-	private paintWalls(looks: Facade[], shrink: number) {
+	private paintWalls(looks: Manifest['looks'], shrink: number, anisotropy: number) {
 		const width = TILE.width / shrink
 		const height = TILE.height / shrink
 		const scratch = document.createElement('canvas')
@@ -242,9 +320,8 @@ export class Materials {
 			painted.push(context.getImageData(0, 0, width, height).data)
 		}
 		for (let i = 0; i < SHOP_LAYERS; i++) add(shopCanvas(i))
-		for (const { material, tone } of looks) {
+		for (const [material, tone] of looks) {
 			const key = `${material}${tone}`
-			if (this.layers.has(key)) continue
 			this.layers.set(key, painted.length)
 			add(facadeCanvas(material, tone))
 			add(facadeCanvas(material, tone, true))
@@ -267,50 +344,50 @@ export class Materials {
 		texture.magFilter = THREE.LinearFilter
 		texture.minFilter = THREE.LinearMipmapLinearFilter
 		texture.generateMipmaps = true
-		texture.anisotropy = this.anisotropy
+		texture.anisotropy = anisotropy
 		texture.needsUpdate = true
 		return texture
 	}
 
-	facade(look: Facade, selected: boolean): THREE.MeshStandardMaterial {
-		const key = `${look.material}${look.tone}${look.color}${look.shops}${selected}`
-		const existing = this.facades.get(key)
-		if (existing) return existing
-		const tile = `${look.material}${look.tone}`
-		const tint = new THREE.Vector3(1, 1, 1)
-		if (look.color) {
-			const target = new THREE.Color(look.color)
-			tint.set(target.r, target.g, target.b).divide(this.averages.get(tile)!).clampScalar(0.45, 2.4)
-		}
+	/** The walls and roofs of one tile. Each vertex names its building, whose look is a column of a small table. */
+	facades(looks: (Facade | undefined)[]): THREE.MeshStandardMaterial {
+		const table = new Float32Array(looks.length * 4 * 2)
+		looks.forEach((look, n) => {
+			if (!look) return
+			const tile = `${look.material}${look.tone}`
+			const average = this.averages.get(tile)!
+			const tint = new THREE.Vector3(1, 1, 1)
+			if (look.color) {
+				const target = new THREE.Color(look.color)
+				tint.set(target.r, target.g, target.b).divide(average).clampScalar(0.45, 2.4)
+			}
+			table.set([...tint.toArray(), this.layers.get(tile)!], n * 4)
+			table.set([average.dot(new THREE.Vector3(0.2126, 0.7152, 0.0722)), +look.shops, +(look.material === 'glass'), 0], (looks.length + n) * 4)
+		})
+		const texture = new THREE.DataTexture(table, looks.length, 2, THREE.RGBAFormat, THREE.FloatType)
+		texture.needsUpdate = true
 		const material = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide })
-		patch(
+		material.addEventListener('dispose', () => texture.dispose())
+		return patch(
 			material,
 			'facade',
+			{ ...this.shared, uWalls: { value: this.walls }, uLooks: { value: texture } },
 			{
-				uAerial: this.tiles,
-				uWalls: { value: this.walls },
-				uLayer: { value: this.layers.get(tile)! },
-				uTint: { value: tint },
-				uAverage: { value: this.averages.get(tile)!.dot(new THREE.Vector3(0.2126, 0.7152, 0.0722)) },
-				uShops: { value: look.shops ? 1 : 0 },
-				uGlassWall: { value: look.material === 'glass' ? 1 : 0 },
-				uPick: { value: selected ? 0.55 : 0 },
-				uPickColor: { value: new THREE.Color(HIGHLIGHT) },
-				uNight: this.lights.night,
-			},
-			{
-				vertex: 'attribute vec2 uv1; varying vec2 vBay; varying vec2 vInfo;\n',
+				vertex: `attribute vec4 _info; uniform highp sampler2D uLooks;
+					varying vec2 vBay, vInfo; flat varying vec4 vTint, vLook;\n`,
 				fragment: `${AERIAL}
-					precision highp sampler2DArray;
 					uniform sampler2DArray uWalls;
-					uniform float uAverage, uLayer, uShops, uGlassWall, uPick, uNight;
-					uniform vec3 uTint, uPickColor;
+					uniform float uNight;
 					varying vec2 vBay, vInfo;
+					flat varying vec4 vTint, vLook;
 					float glassy = 0., lamp = 0.;`,
 			},
 			{
-				vertex: 'vBay = uv; vInfo = uv1;',
+				vertex: `vBay = uv; vInfo = vec2(_info.x / 100., _info.y);
+					vTint = texelFetch(uLooks, ivec2(int(_info.z + .5), 0), 0);
+					vLook = texelFetch(uLooks, ivec2(int(_info.z + .5), 1), 0);`,
 				color: `
+					float uAverage = vLook.x, uShops = vLook.y, uLayer = floor(vTint.w + .5);
 					vec2 bayStep = fwidth(vBay);
 					if (vInfo.y < .5) {
 						diffuseColor.rgb = aerial(vBay);
@@ -325,7 +402,7 @@ export class Materials {
 						glassy = clamp((1. - wall.a) * 2., 0., 1.);
 						// Tint the wall, not the glass or the brighter trim around it.
 						float trim = smoothstep(1.7, 2.6, luma(wall.rgb) / uAverage);
-						vec3 tint = mix(uTint, vec3(1.), max(glassy, trim));
+						vec3 tint = mix(vTint.rgb, vec3(1.), max(glassy, trim));
 						if (shop) {
 							float band = step(.805, fract(vBay.y)) * step(fract(vBay.y), .942);
 							float pick = fract(shopId * 41.) * 6.;
@@ -339,28 +416,70 @@ export class Materials {
 						float roll = hash(cell + floor(vInfo.x * 31.));
 						lamp = glassy * mix(step(shop ? .25 : .62, roll) * (.45 + .55 * fract(roll * 57.)), .2, far);
 					}
-					diffuseColor.a = 1.;
-					diffuseColor.rgb = mix(diffuseColor.rgb, uPickColor, uPick);`,
+					diffuseColor.a = 1.;`,
 				roughness: 'roughnessFactor = mix(.92, .09, glassy);',
-				metalness: 'metalnessFactor = glassy * mix(.35, .6, uGlassWall);',
+				metalness: 'metalnessFactor = glassy * mix(.35, .6, vLook.z);',
 				emissive: 'totalEmissiveRadiance += vec3(1., .66, .34) * lamp * uNight * (.12 + 2.3 * luma(diffuseColor.rgb));',
 			},
 		)
-		this.facades.set(key, material)
-		return material
 	}
 
-	private groundMaterial(shared: Uniforms, cut: boolean) {
-		const material = new THREE.MeshStandardMaterial({ polygonOffset: true, polygonOffsetFactor: cut ? 1 : -1, polygonOffsetUnits: cut ? 1 : -1 })
+	/** Flat colors with a hint of floors and windows, which light up at night. Roofs come from the photo. */
+	private distantMaterial() {
+		return patch(
+			new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.9 }),
+			'distant',
+			this.shared,
+			{ vertex: 'varying vec3 vAt;\n', fragment: `${AERIAL} uniform float uNight; varying vec3 vAt; float lamp = 0.;\n` },
+			{
+				vertex: 'vAt = (modelMatrix * vec4(transformed, 1.)).xyz;',
+				color: `
+					vec3 facing = normalize(cross(dFdx(vAt), dFdy(vAt)));
+					vec3 roofColor = aerial(vAt.xz);
+					vec2 pane = vec2(dot(vAt.xz, normalize(vec2(facing.z, -facing.x) + 1e-5)) / 2.7, vAt.y / 3.4);
+					vec2 paneStep = fwidth(pane);
+					if (abs(facing.y) > .3) diffuseColor.rgb = roofColor / max(vColor.rgb, .001);
+					else {
+						float near = 1. - smoothstep(.35, 1., max(paneStep.x, paneStep.y));
+						vec2 f = abs(fract(pane) - .5);
+						float glass = step(f.x, .24) * step(f.y, .27);
+						diffuseColor.rgb *= 1. - mix(.16, .62 * glass, near);
+						lamp = mix(.13 * .3, glass * step(.7, hash(floor(pane))), near);
+					}`,
+				emissive: 'totalEmissiveRadiance += vec3(1., .66, .34) * lamp * uNight * .8;',
+			},
+		)
+	}
+
+	/** The city and its surroundings from one coarse photo, open where water or a loaded tile shows instead. */
+	private wideGroundMaterial() {
+		return patch(
+			new THREE.MeshStandardMaterial({ roughness: 0.95, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }),
+			'wide-ground',
+			this.shared,
+			{ vertex: 'varying vec3 vAt;\n', fragment: `${AERIAL} uniform sampler2D uWideWater; uniform float uPlain, uWet; varying vec3 vAt;\n` },
+			{
+				vertex: 'vAt = (modelMatrix * vec4(transformed, 1.)).xyz;',
+				color: `
+					vec3 wideColor = aerial(vAt.xz);
+					float wideWater = texture2D(uWideWater, (vAt.xz - uArea.xy) / uArea.zw).r;
+					if (place(vAt.xz).z >= 0. || wideWater > .5) discard;
+					diffuseColor.rgb = uPlain > .5 ? vec3(.69, .665, .60) : wideColor * (1. - .42 * uWet);`,
+			},
+		)
+	}
+
+	private groundMaterial(cut: boolean) {
+		const material = new THREE.MeshStandardMaterial({ polygonOffset: true, polygonOffsetFactor: cut ? 1 : -1, polygonOffsetUnits: cut ? 1 : -1, side: cut ? THREE.FrontSide : THREE.DoubleSide })
 		return patch(
 			material,
 			`ground${cut}`,
-			shared,
+			this.shared,
 			{
 				vertex: 'varying vec3 vAt;\n',
 				fragment: `${AERIAL}
-					uniform sampler2D uStreets, uMarkings, uGrain;
-					uniform vec4 uArea;
+					uniform sampler2DArray uStreets, uMarkings;
+					uniform sampler2D uGrain;
 					uniform float uPlain, uWet, uNight;
 					float pool = 0.;
 					varying vec3 vAt;
@@ -370,13 +489,18 @@ export class Materials {
 			{
 				vertex: 'vAt = (modelMatrix * vec4(transformed, 1.)).xyz;',
 				color: `
-					vec2 map = (vAt.xz - uArea.xy) / uArea.zw;
-					vec3 street = texture2D(uStreets, map).rgb;
+					vec3 at = place(vAt.xz);
+					vec2 atX = dFdx(vAt.xz) / uGrid.z, atY = dFdy(vAt.xz) / uGrid.z;
+					// Without a loaded tile there are no streets to draw, only the photo.
+					vec3 street = at.z < 0. ? vec3(1., 0., 0.) : textureGrad(uStreets, at, atX, atY).rgb;
 					pool = street.b * (1. - uPlain);
-					vec3 photo = aerial(map);
+					vec3 photo = aerial(vAt.xz);
 					float footprint = max(length(dFdx(vAt.xz)), length(dFdy(vAt.xz)));
 					${cut ? 'if (street.g > .5) discard;' : ''}
 					float d = street.r * 16. - 8.; // meters outside the curb
+					// The photo shows the top of a bridge, so the ground below one is plain pavement.
+					bool under = ${cut} && street.g > .11 && street.g < .3;
+					if (under) d = -3.;
 					if (uPlain > .5) {
 						diffuseColor.rgb = mix(vec3(.553, .533, .479), vec3(.730, .701, .631), smoothstep(-.3, .3, d));
 					} else {
@@ -389,7 +513,7 @@ export class Materials {
 						vec3 asphalt = vec3(.118, .115, .11) * (.55 + .4 * blotch + .3 * grit.r + .3 * grit2);
 
 						// Crosswalks at every crossing and a double line on two-way streets.
-						vec3 marks = texture2D(uMarkings, map).rgb;
+						vec3 marks = at.z < 0. || under ? vec3(0., 1., 0.) : textureGrad(uMarkings, at, atX, atY).rgb;
 						float center = marks.r * 16. - 8., crossing = marks.g * 8.;
 						float soft = .02 + footprint;
 						float bars = 1. - smoothstep(.3 - soft, .3 + soft, abs(fract(center / 1.2) - .5) * 1.2);
@@ -415,6 +539,14 @@ export class Materials {
 						diffuseColor.rgb = mix(photo, mix(made, beyond, smoothstep(4.6, 5.2, d)), close);
 						shine = close * (1. - smoothstep(-.2, 3.4, d) * .5) * uWet * (.75 + .25 * smoothstep(.3, .7, blotch * .6 + grit2 * .4));
 						}
+						${cut ? '' : `// Sides, parapets and undersides are concrete.
+						vec3 facing = normalize(cross(dFdx(vAt), dFdy(vAt)));
+						if (facing.y < .5) {
+							float stain = texture2D(uGrain, vec2(vAt.x + vAt.z, vAt.y) * .11).g;
+							diffuseColor.rgb = vec3(.36, .35, .325) * (.8 + .3 * stain);
+							shine = 0.;
+							pool = 0.;
+						}`}
 						diffuseColor.rgb *= 1. - .42 * uWet;
 					}`,
 				roughness: 'roughnessFactor = mix(.95, .42, shine);',
@@ -423,11 +555,11 @@ export class Materials {
 		)
 	}
 
-	private waterMaterial(shared: Uniforms) {
+	private waterMaterial() {
 		return patch(
 			new THREE.MeshStandardMaterial({ color: '#1b2826' }),
 			'water',
-			shared,
+			this.shared,
 			{
 				vertex: 'varying vec3 vAt;\n',
 				fragment: 'uniform sampler2D uGrain; uniform float uTime; varying vec3 vAt;\n',
@@ -445,11 +577,11 @@ export class Materials {
 		)
 	}
 
-	private bankMaterial(shared: Uniforms) {
+	private bankMaterial() {
 		return patch(
 			new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide }),
 			'banks',
-			shared,
+			this.shared,
 			{ vertex: 'varying vec3 vAt;\n', fragment: `${AERIAL} uniform sampler2D uGrain; varying vec3 vAt;\n` },
 			{
 				vertex: 'vAt = (modelMatrix * vec4(transformed, 1.)).xyz;',
@@ -465,8 +597,7 @@ export class Materials {
 		)
 	}
 
-	/** The glowing head of a street lamp. */
-	lampHead(): THREE.MeshStandardMaterial {
+	private lampMaterial(): THREE.MeshStandardMaterial {
 		return patch(
 			new THREE.MeshStandardMaterial({ color: '#d8d2c0', roughness: 0.4 }),
 			'lamp',

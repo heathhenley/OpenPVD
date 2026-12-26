@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { type Feature, loadData, type Manifest } from './data'
+import { BuildingIndex, type Feature, getJson, type Manifest } from './data'
 import { Details } from './Details'
 import { CityScene, COLORS, type ViewOptions } from './scene'
 import { SKIES, type SkyName } from './sky'
@@ -20,7 +20,7 @@ function writeUrl(id: string | null) {
 export function App() {
 	const host = useRef<HTMLDivElement>(null)
 	const city = useRef<CityScene>(null)
-	const [data, setData] = useState<{ manifest: Manifest; features: Map<string, Feature> } | null>(null)
+	const [manifest, setManifest] = useState<Manifest | null>(null)
 	const [progress, setProgress] = useState(0)
 	const [ready, setReady] = useState(false)
 	const [error, setError] = useState<string | null>(null)
@@ -40,12 +40,12 @@ export function App() {
 
 	useEffect(() => {
 		let cancelled = false
-		let restore = () => {}
+		let restore = async () => {}
 		async function start() {
-			const loaded = await loadData()
+			const [loaded, index] = await Promise.all([getJson<Manifest>('manifest.json'), BuildingIndex.load()])
 			if (cancelled) return
-			setData(loaded)
-			const scene = await CityScene.create(host.current!, loaded.manifest, loaded.features, setProgress)
+			setManifest(loaded)
+			const scene = await CityScene.create(host.current!, loaded, index, setProgress)
 			if (cancelled) return scene.dispose()
 			city.current = scene
 			// Read by the smoke test, which measures frames and checks fixed camera poses.
@@ -53,19 +53,30 @@ export function App() {
 			scene.onStreet = setStreet
 			scene.sky.onStatus = setConditions
 			scene.apply(INITIAL)
-			scene.onPick = (id) => select(id ? loaded.features.get(id)! : null)
-			restore = () => {
+			// Details arrive with the tile, so only the latest request may change the selection.
+			let latest = 0
+			const find = async (id: string | null) => {
+				const request = ++latest
+				const feature = id ? await index.feature(id) : null
+				if (cancelled || request !== latest) return false
+				select(feature)
+				return feature
+			}
+			const failed = () => setNotice('The details for this building did not load. Check your connection and try again.')
+			scene.onPick = (id) => void find(id).catch(failed)
+			restore = async () => {
 				const id = idFromUrl()
 				if (!id) return
-				const feature = loaded.features.get(id)
-				select(feature ?? null)
+				const feature = await find(id).catch(failed)
+				if (feature === false || feature === undefined) return
 				if (feature) {
-					scene.focus(feature.id)
+					scene.focus(feature)
 					setWalking(false)
 				}
 				else setNotice(`This link points to “${id}”, which is not in the current data. Pick another building to continue.`)
 			}
-			restore()
+			await restore()
+			if (cancelled) return
 			window.addEventListener('hashchange', restore)
 			requestAnimationFrame(() => {
 				performance.mark('openpvd-ready')
@@ -95,17 +106,16 @@ export function App() {
 		city.current?.apply(next)
 	}
 
-	const walk = (on: boolean) => {
+	const walk = async (on: boolean) => {
 		if (on) {
 			if (options.look === 'model') change({ look: 'real' })
-			city.current?.walk(selected?.id ?? null)
+			await city.current?.walk(selected)
 			// On phones the details would cover the street.
 			if (selected) select(null)
 		} else city.current?.home()
 		setWalking(on)
 	}
 
-	const { manifest } = data ?? {}
 	const counts = manifest?.counts
 	const blocks = options.shape === 'block'
 	const model = options.look === 'model'
@@ -115,12 +125,12 @@ export function App() {
 
 			<header className="card title">
 				<h1>OpenPVD</h1>
-				<p>{manifest?.title ?? 'Downtown Providence'}</p>
+				<p>{manifest?.title ?? 'Providence, Rhode Island'}</p>
 				{manifest?.data_kind === 'test' && <p className="badge">Test data</p>}
 				{!!counts?.outline_only && (
 					<p className="partial">
 						<i style={{ background: COLORS.outline_only }} />
-						Partial data: {counts.outline_only} of {counts.buildings} buildings have no height
+						Partial data: {counts.outline_only} of {counts.buildings.toLocaleString()} buildings have no height
 					</p>
 				)}
 			</header>
@@ -162,7 +172,7 @@ export function App() {
 							</div>
 							{blocks && (
 								<p className="hint">
-									{counts.comparable} buildings compared: each footprint raised to its roof peak.
+									{counts.comparable.toLocaleString()} buildings compared: each footprint raised to its roof peak.
 								</p>
 							)}
 							<label>
@@ -179,8 +189,8 @@ export function App() {
 							</label>
 							{options.colorBySource && (
 								<ul className="key">
-									<li><i style={{ background: COLORS.native_mesh }} />3D source mesh <b>{blocks ? 0 : counts.native_mesh}</b></li>
-									<li><i style={{ background: COLORS.extrusion }} />Extruded footprint <b>{blocks ? counts.comparable : counts.extrusion}</b></li>
+									<li><i style={{ background: COLORS.native_mesh }} />3D source mesh <b>{(blocks ? 0 : counts.native_mesh).toLocaleString()}</b></li>
+									<li><i style={{ background: COLORS.extrusion }} />Extruded footprint <b>{(blocks ? counts.comparable : counts.extrusion).toLocaleString()}</b></li>
 									<li><i style={{ background: COLORS.outline_only }} />Height missing <b>{counts.outline_only}</b></li>
 								</ul>
 							)}
@@ -198,7 +208,7 @@ export function App() {
 					manifest={manifest}
 					onClose={() => select(null)}
 					onZoom={() => {
-						city.current?.focus(selected.id)
+						city.current?.focus(selected)
 						setWalking(false)
 					}}
 				/>
@@ -235,7 +245,7 @@ export function App() {
 
 			{manifest && (
 				<details className="credits">
-					<summary>Data: USGS, Fugro, RIGIS, URI, City of Providence</summary>
+					<summary>Data: USGS, Fugro, RIGIS, URI</summary>
 					<ul>
 						{manifest.sources.map((s) => (
 							<li key={s.id}>
@@ -245,8 +255,9 @@ export function App() {
 						))}
 					</ul>
 					<p>
-						Building shapes, ground heights, roofs and tree positions come from surveys. Windows, storefronts, tree
-						shapes and street widths are invented, and most wall materials are estimated from the aerial photo.
+						Building shapes, ground and bridge heights, roofs, and tree positions and sizes come from surveys. Windows,
+						storefronts, branches and street widths are invented. Wall materials are estimated from the aerial photo
+						where it shows them and guessed elsewhere, including most house colors.
 						Weather comes from the National Weather Service at T. F. Green Airport, or Open-Meteo. Build {manifest.build_id}.
 					</p>
 					<p>

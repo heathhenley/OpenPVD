@@ -1,10 +1,7 @@
 import * as THREE from 'three'
 import type { Terrain } from './terrain'
 
-export interface TreeData {
-	species: string[]
-	trees: [x: number, z: number, trunkInches: number, species: number][]
-}
+export type Tree = [x: number, z: number, height: number, crownRadius: number]
 
 const VARIANTS = 3
 const UP = new THREE.Vector3(0, 1, 0)
@@ -19,7 +16,7 @@ function random(seed: number) {
 }
 
 /** A bare tree one unit tall, plus where its leaves would sit. */
-function growTree(seed: number) {
+function growTree(seed: number, depthLimit: number) {
 	const next = random(seed)
 	const positions: number[] = []
 	const normals: number[] = []
@@ -49,7 +46,7 @@ function growTree(seed: number) {
 		const to = from.clone().addScaledVector(direction, length)
 		limb(from, to, radius, radius * 0.6, depth === 0 ? 6 : 3)
 		if (depth >= 2) tips.push(to)
-		if (depth === 3) return
+		if (depth === depthLimit) return
 		const count = depth === 0 ? 5 : 3
 		const turn = next() * 6.28
 		for (let i = 0; i < count; i++) {
@@ -127,25 +124,37 @@ export function foliage(date: Date): string[] | null {
 	return ['#c0792c', '#b4502a', '#c9a13a', '#7d7f38']
 }
 
-/** Street trees where the city counted them. Height follows trunk width; the shapes are invented. */
-export function plantTrees(data: TreeData, terrain: Terrain, date: Date): THREE.Group {
+const bark = new THREE.MeshStandardMaterial({ color: '#5d5348', roughness: 1 })
+type Model = { wood: THREE.BufferGeometry; leaves: THREE.BufferGeometry }
+/** Trees with every twig for close by, and with main branches only for the rest. */
+let models: Record<'fine' | 'light', Model[]> | undefined
+let leaf: THREE.MeshStandardMaterial | undefined
+
+/** Trees where the LiDAR found them, at their real height and width. The branches are invented. */
+export function plantTrees(trees: Tree[], terrain: Terrain, date: Date, detail: 'fine' | 'light'): THREE.Group {
 	const group = new THREE.Group()
 	const colors = foliage(date)
-	const bark = new THREE.MeshStandardMaterial({ color: '#5d5348', roughness: 1 })
-	const leaf = new THREE.MeshStandardMaterial({ map: leafTexture(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 1 })
-	for (let variant = 0; variant < VARIANTS; variant++) {
-		const own = data.trees.filter((_, i) => i % VARIANTS === variant)
-		const { geometry, tips } = growTree(11 + variant * 17)
-		const parts = [new THREE.InstancedMesh(geometry, bark, own.length)]
-		if (colors) parts.push(new THREE.InstancedMesh(growLeaves(tips, variant), leaf, own.length))
+	const grow = (limit: number) =>
+		Array.from({ length: VARIANTS }, (_, variant) => {
+			const { geometry, tips } = growTree(11 + variant * 17, limit)
+			return { wood: geometry, leaves: growLeaves(tips, variant) }
+		})
+	models ??= { fine: grow(3), light: grow(2) }
+	leaf ??= new THREE.MeshStandardMaterial({ map: leafTexture(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 1 })
+	models[detail].forEach(({ wood, leaves }, variant) => {
+		const own = trees.filter((_, i) => i % VARIANTS === variant)
+		if (!own.length) return
+		const parts = [new THREE.InstancedMesh(wood, bark, own.length)]
+		if (colors) parts.push(new THREE.InstancedMesh(leaves, leaf, own.length))
 		const matrix = new THREE.Matrix4()
 		const next = random(variant)
-		own.forEach(([x, z, inches], i) => {
-			const height = THREE.MathUtils.clamp(3.6 + inches * 0.55, 4.2, 17) * (0.9 + next() * 0.2)
+		own.forEach(([x, z, height, radius], i) => {
+			// The model's crown reaches about 0.3 of its height to each side.
+			const width = THREE.MathUtils.clamp((radius * 1.25) / 0.3, height * 0.6, height * 1.3)
 			matrix.compose(
 				new THREE.Vector3(x, terrain.ground(x, z) - 0.05, z),
 				new THREE.Quaternion().setFromAxisAngle(UP, next() * 6.28),
-				new THREE.Vector3(height * 0.95, height, height * 0.95),
+				new THREE.Vector3(width, height, width),
 			)
 			for (const part of parts) part.setMatrixAt(i, matrix)
 			if (colors) parts[1].setColorAt(i, new THREE.Color(colors[Math.floor(next() * colors.length)]))
@@ -155,16 +164,18 @@ export function plantTrees(data: TreeData, terrain: Terrain, date: Date): THREE.
 			part.raycast = () => {}
 			group.add(part)
 		}
-	}
+	})
 	return group
 }
+
+const post = new THREE.CylinderGeometry(0.05, 0.09, 4.3, 8).translate(0, 2.15, 0)
+const globe = new THREE.CylinderGeometry(0.24, 0.13, 0.55, 8).translate(0, 4.55, 0)
+const iron = new THREE.MeshStandardMaterial({ color: '#23302b', roughness: 0.6 })
 
 /** Simple post-top lamps along the curbs. Their positions are invented. */
 export function placeLamps(lamps: [number, number][], terrain: Terrain, head: THREE.Material): THREE.Group {
 	const group = new THREE.Group()
-	const post = new THREE.CylinderGeometry(0.05, 0.09, 4.3, 8).translate(0, 2.15, 0)
-	const globe = new THREE.CylinderGeometry(0.24, 0.13, 0.55, 8).translate(0, 4.55, 0)
-	const iron = new THREE.MeshStandardMaterial({ color: '#23302b', roughness: 0.6 })
+	if (!lamps.length) return group
 	const matrix = new THREE.Matrix4()
 	for (const [geometry, material] of [[post, iron], [globe, head]] as const) {
 		const mesh = new THREE.InstancedMesh(geometry, material, lamps.length)

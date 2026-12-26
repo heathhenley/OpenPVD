@@ -1,7 +1,7 @@
-// Drives the built app in Chrome: node smoke.mjs [url]. Writes reports/downtown-browser.json and screenshots.
+// Drives the built app in Chrome: node smoke.mjs [url]. Writes reports/providence-browser.json and screenshots.
 // Set CHROME to a Chrome or Chromium binary; otherwise the installed Google Chrome is used.
 import assert from 'node:assert/strict'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { gzipSync } from 'node:zlib'
 import { chromium } from 'playwright-core'
@@ -13,6 +13,8 @@ mkdirSync(shots, { recursive: true })
 
 const TOWER = 'rigis2022-5351'
 const NO_HEIGHT = 'rigis2022-461446'
+// A house in Elmwood, 2.7 km from the starting view.
+const HOUSE = 'rigis2022-261558'
 const REVIEW = [
 	5351, 297893, 297891, 297889, 297878, 297815, 297912, 297716, 297690, 24920, 24878, 297850, 297825, 297899,
 ].map((n) => `rigis2022-${n}`)
@@ -21,7 +23,7 @@ const REVIEW = [
 const WEATHER = {
 	properties: {
 		timestamp: null,
-				temperature: { value: 5 },
+		temperature: { value: 5 },
 		windSpeed: { value: 20, unitCode: 'wmoUnit:km_h-1' },
 		windDirection: { value: 230 },
 	},
@@ -55,6 +57,7 @@ async function open(context, hash = '', textDescription = 'Clear') {
 	await page.goto(url + hash)
 	await page.waitForFunction(() => performance.getEntriesByName('openpvd-ready').length > 0, null, { timeout: 120000 })
 	await sharpness(page, DRAFT)
+	await loaded(page)
 	return { page, problems }
 }
 
@@ -65,19 +68,36 @@ const sharpness = (page, ratio) => page.evaluate((ratio) => {
 	window.openpvd.renderer.render(window.openpvd.scene, window.openpvd.camera)
 }, ratio)
 
+/** Wait until every tile the view asks for is in place. */
+const loaded = async (page) => {
+	await page.waitForTimeout(1000)
+	await page.waitForFunction(() => window.openpvd.tiles.loaded.size > 0 && window.openpvd.tiles.loading.size === 0, null, { timeout: 300000, polling: 500 })
+}
+
 const pose = (page) => page.evaluate(() => window.openpvd.camera.position.toArray().map((v) => Math.round(v * 10) / 10))
 const settle = (page) => page.waitForTimeout(2500)
 const details = (page) => page.locator('.details')
 
 /** Screen point near the top of a building, where a click should hit it. */
 const roofPoint = (page, id) =>
-	page.evaluate((id) => {
-		const { camera, features, renderer } = window.openpvd
-		const [low, high] = features.get(id).bounds
+	page.evaluate(async (id) => {
+		const { camera, index, renderer } = window.openpvd
+		const [low, high] = (await index.feature(id)).bounds
 		const point = camera.position.clone().set((low[0] + high[0]) / 2, low[1] + (high[1] - low[1]) * 0.8, (low[2] + high[2]) / 2).project(camera)
 		const box = renderer.domElement.getBoundingClientRect()
 		return { x: ((point.x + 1) / 2) * box.width, y: ((1 - point.y) / 2) * box.height }
 	}, id)
+
+/** Screen point on open ground or water, clear of buildings and panels. */
+const emptyPoint = (page) =>
+	page.evaluate(() => {
+		const { renderer } = window.openpvd
+		for (let y = innerHeight * 0.3; y < innerHeight; y += 15) {
+			for (let x = innerWidth * 0.3; x < innerWidth; x += 15) {
+				if (document.elementFromPoint(x, y) === renderer.domElement && !window.openpvd.pick(x, y)) return { x, y }
+			}
+		}
+	})
 
 /** Walk, look, get stopped by a wall, pick a building and leave. */
 async function walkAround(page, cdp, touch, shot, home) {
@@ -88,7 +108,7 @@ async function walkAround(page, cdp, touch, shot, home) {
 	const eye = () => page.evaluate(() => {
 		const { camera, terrain } = window.openpvd
 		const { x, y, z } = camera.position
-		return { x, z, yaw: camera.rotation.y, height: y - terrain.floor(x, z), blocked: terrain.isBlocked(x, z) }
+		return { x, z, yaw: camera.rotation.y, height: y - terrain.floor(x, z, y - 1.7), blocked: terrain.isBlocked(x, z) }
 	})
 	const gone = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
 	const start = await eye()
@@ -156,6 +176,90 @@ async function walkAround(page, cdp, touch, shot, home) {
 	await page.keyboard.press('Escape')
 	await page.getByRole('button', { name: 'Back to the overview' }).click()
 	await settle(page)
+}
+
+/** The rest of the city: tiles load on the way, distant buildings answer clicks, and bridges have two levels. */
+async function explore(page, shot) {
+	const place = (x, z, distance) =>
+		page.evaluate(([x, z, distance]) => {
+			const city = window.openpvd
+			const at = city.camera.position.clone().set(x, city.terrain.ground(x, z), z)
+			city.place(at.clone().add({ x: 0, y: distance * 0.6, z: distance * 0.8 }), at)
+		}, [x, z, distance])
+	const feature = await page.evaluate((id) => window.openpvd.index.feature(id), HOUSE)
+	const middle = [0, 2].map((k) => (feature.bounds[0][k] + feature.bounds[1][k]) / 2)
+
+	// A view of the whole city keeps what is loaded. Its light buildings can still be picked.
+	await place(...middle, 4000)
+	const before = await page.evaluate(() => [...window.openpvd.tiles.loaded.keys()])
+	await page.evaluate(async (id) => {
+		const [low, high] = (await window.openpvd.index.feature(id)).bounds
+		const { camera, controls } = window.openpvd
+		controls.target.set((low[0] + high[0]) / 2, high[1], (low[2] + high[2]) / 2)
+		camera.position.copy(controls.target).add({ x: 0, y: 4000, z: 10 })
+		camera.lookAt(controls.target)
+		camera.updateMatrixWorld()
+	}, HOUSE)
+	const point = await roofPoint(page, HOUSE)
+	assert.equal(await page.evaluate(({ x, y }) => window.openpvd.pick(x, y), point), HOUSE, 'a distant building should answer a click')
+	assert.ok(!before.includes(await page.evaluate((id) => window.openpvd.index.place(id)[0], HOUSE)), 'and not because its tile was loaded')
+	await place(0, 700, 9000)
+	await settle(page)
+	await shot('city')
+
+	// Coming closer loads the neighborhood, and walking starts there instead of downtown.
+	await place(...middle, 350)
+	await loaded(page)
+	await shot('neighborhood')
+	await page.getByRole('button', { name: 'Walk around' }).click()
+	await page.locator('.street').waitFor()
+	await loaded(page)
+	const stands = await page.evaluate(() => window.openpvd.camera.position.toArray())
+	assert.ok(Math.hypot(stands[0] - middle[0], stands[2] - middle[1]) < 150, 'walking should start in the neighborhood')
+	await shot('neighborhood-walk')
+
+	// Cross from one tile to the next at street level. Nothing may stop or drop the walker at the seam.
+	const crossing = await page.evaluate(async () => {
+		const { walker, terrain, tiles, camera } = window.openpvd
+		const size = 500
+		for (const tile of [...tiles.loaded.values()]) {
+			const [i, j] = tile.key.split('_').map(Number)
+			if (!tiles.loaded.has(`${i + 1}_${j}`)) continue
+			const seam = (i + 1) * size
+			for (const [, line] of tile.streets) {
+				for (let k = 1; k < line.length; k++) {
+					const [[ax, az], [bx, bz]] = [line[k - 1], line[k]]
+					if ((ax - seam) * (bx - seam) >= 0 || Math.abs(ax - bx) < 25) continue
+					const at = (x) => [x, az + ((x - ax) / (bx - ax)) * (bz - az)]
+					const [from, to] = [at(seam - 10), at(seam + 10)]
+					if (terrain.isBlocked(...from) || terrain.isBlocked(...to) || from[1] < j * size + 20 || from[1] > (j + 1) * size - 20) continue
+					walker.enter(...from, ...to)
+					walker.steer(1, 0)
+					let jump = 0
+					for (let n = 0; n < 170; n++) {
+						const y = camera.position.y
+						walker.update(0.05)
+						jump = Math.max(jump, Math.abs(camera.position.y - y))
+					}
+					walker.steer(0, 0)
+					return { crossed: camera.position.x - seam, jump }
+				}
+			}
+		}
+	})
+	assert.ok(crossing.crossed > 5, `a walker should pass the seam, got ${JSON.stringify(crossing)}`)
+	assert.ok(crossing.jump < 0.3, 'the ground should not jump at the seam')
+	await page.getByRole('button', { name: 'Back to the overview' }).click()
+
+	// Broad Street crosses Interstate 95 on a bridge: one place, two floors.
+	const levels = await page.evaluate(async () => {
+		const { terrain, tiles } = window.openpvd
+		await tiles.need(tiles.key(64, 3192))
+		return [terrain.floor(64, 3192), terrain.floor(64, 3192, terrain.ground(64, 3192))]
+	})
+	assert.ok(levels[0] - levels[1] > 4, `the bridge should stand above the highway, got ${levels}`)
+	await page.getByRole('button', { name: 'Reset view' }).click()
+	await loaded(page)
 }
 
 async function exercise(name, options) {
@@ -229,15 +333,16 @@ async function exercise(name, options) {
 	assert.ok(!page.url().includes('#'))
 	await tap(await roofPoint(page, TOWER))
 	await details(page).waitFor()
-	await tap({ x: width * 0.6, y: height * 0.12 })
+	await tap(await emptyPoint(page))
 	await details(page).waitFor({ state: 'detached' })
 
 	await walkAround(page, cdp, touch, shot, home)
+	await explore(page, shot)
 
 	// Comparison and overlays.
 	await page.getByRole('button', { name: 'Plain model' }).click()
 	await page.getByRole('button', { name: 'Simple blocks' }).click()
-	assert.ok(await page.getByText('236 buildings compared').isVisible())
+	assert.ok(await page.getByText(/[\d,]+ buildings compared/).isVisible())
 	assert.deepEqual(await pose(page), home, 'comparison should keep the camera')
 	await settle(page)
 	await shot('blocks')
@@ -253,6 +358,11 @@ async function exercise(name, options) {
 	const linked = await open(context, `#b=${TOWER}`)
 	assert.ok((await details(linked.page).innerText()).includes('111 Westminster'))
 	await linked.page.close()
+	const house = await open(context, `#b=${HOUSE}`)
+	assert.match(await details(house.page).innerText(), /Walls\s+(Wood|Brick)/)
+	await settle(house.page)
+	await shot('house', house.page)
+	await house.page.close()
 	const noHeight = await open(context, `#b=${NO_HEIGHT}`)
 	const unknown = await details(noHeight.page).innerText()
 	assert.match(unknown, /Height\s+Unknown/)
@@ -268,7 +378,7 @@ async function exercise(name, options) {
 	await (touch ? stale.page.touchscreen.tap(roof.x, roof.y) : stale.page.mouse.click(roof.x, roof.y))
 	await details(stale.page).waitFor()
 
-	for (const p of [problems, linked.problems, noHeight.problems, stale.problems]) assert.deepEqual(p, [])
+	for (const p of [problems, linked.problems, house.problems, noHeight.problems, stale.problems]) assert.deepEqual(p, [])
 	await context.close()
 	console.log(`${name}: passed`)
 }
@@ -279,6 +389,7 @@ await exercise('phone', { viewport: { width: 390, height: 844 }, hasTouch: true,
 // Performance: first load, warm reload, and an orbit that waits for the GPU each frame.
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
 const { page } = await open(context)
+await loaded(page)
 await sharpness(page, 1)
 await page.getByLabel('Sky').selectOption('noon')
 const ready = () => page.evaluate(() => Math.round(performance.getEntriesByName('openpvd-ready')[0].startTime))
@@ -313,25 +424,23 @@ report.orbit_1440x900 = await page.evaluate(async () => {
 	}
 })
 
+// What a first visit downloads, before the first view and once its tiles are in.
 const dist = new URL('./dist/', import.meta.url).pathname
-const files = readdirSync(dist, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
-const read = (keep) => files.filter((f) => keep(f.name)).map((f) => readFileSync(`${f.parentPath}/${f.name}`))
-const sharp = (name) => /^aerial-\d/.test(name)
-const loaded = read((name) => !sharp(name) && !['context.geojson', 'quality.json'].includes(name))
-const aerial = read(sharp)
+const names = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => new URL(r.name)).filter((u) => u.origin === location.origin).map((u) => u.pathname))
+const files = [...new Set(names)].map((name) => [name, readFileSync(dist + name)])
+const megabytes = (tile, size) => +(files.filter(([name]) => name.includes('/tiles/') === tile).reduce((n, [, b]) => n + size(b), 0) / 1e6).toFixed(1)
 report.transfer_mb = {
-	raw: +(loaded.reduce((n, b) => n + b.length, 0) / 1e6).toFixed(2),
-	sharp_aerial_photo_loaded_later: +(aerial.reduce((n, b) => n + b.length, 0) / 1e6).toFixed(2),
-	gzip: +(loaded.reduce((n, b) => n + gzipSync(b).length, 0) / 1e6).toFixed(2),
+	overview: { raw: megabytes(false, (b) => b.length), gzip: megabytes(false, (b) => gzipSync(b).length) },
+	home_view_tiles: { raw: megabytes(true, (b) => b.length), gzip: megabytes(true, (b) => gzipSync(b).length) },
 }
 
 // Same-camera close-ups of the reviewed buildings, without the interface.
 await page.addStyleTag({ content: '.card, .credits { visibility: hidden }' })
 await page.locator('button', { hasText: 'Plain model' }).dispatchEvent('click')
 for (const id of REVIEW) {
-	await page.evaluate((id) => {
+	await page.evaluate(async (id) => {
 		window.openpvd.home()
-		window.openpvd.focus(id)
+		window.openpvd.focus(await window.openpvd.index.feature(id))
 	}, id)
 	for (const [button, suffix] of [['LiDAR roofs', 'mesh'], ['Simple blocks', 'block']]) {
 		await page.locator('button', { hasText: button }).dispatchEvent('click')
@@ -340,5 +449,5 @@ for (const id of REVIEW) {
 	}
 }
 await browser.close()
-writeFileSync(`${reports}downtown-browser.json`, `${JSON.stringify(report, null, 1)}\n`)
+writeFileSync(`${reports}providence-browser.json`, `${JSON.stringify(report, null, 1)}\n`)
 console.log(report)

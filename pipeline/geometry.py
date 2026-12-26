@@ -62,8 +62,9 @@ def to_local(points: np.ndarray, origin: tuple[float, float], base_z: float) -> 
 
 def area_vector(ring: np.ndarray) -> np.ndarray:
     """Newell normal scaled by area, computed near the ring's own origin for precision."""
-    p = ring - ring[0]
-    return np.cross(p, np.roll(p, -1, axis=0)).sum(axis=0) / 2
+    x, y, z = (ring - ring[0]).T
+    a, b, c = (np.r_[v[1:], v[:1]] for v in (x, y, z))  # each point's successor
+    return np.array([(y * c - z * b).sum(), (z * a - x * c).sum(), (x * b - y * a).sum()]) / 2
 
 
 def open_ring(ring: np.ndarray) -> np.ndarray:

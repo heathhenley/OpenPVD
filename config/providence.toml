@@ -1,13 +1,24 @@
-# Study area, sources and presentation settings for the downtown prototype.
+# City boundary, sources and presentation settings.
 
 [area]
-id = "downtown"
-title = "Downtown Providence"
+id = "providence"
+title = "Providence, Rhode Island"
+# The scene's origin, in downtown. Local coordinates are meters from here.
 center_lon = -71.4105
 center_lat = 41.8230
-side_m = 1000.0
-# Context is queried this far beyond the square, because whole buildings that cross the edge are kept.
-context_query_margin_m = 400.0
+tile_m = 500.0
+# Terrain, photo and water continue this far past the city, so it does not end in midair.
+surroundings_m = 2500.0
+
+[boundary]
+id = "municipality"
+title = "RIGIS Municipalities (1997)"
+vintage = "1997"
+url = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/BND_Municipalities_1997_spf/FeatureServer/0/query"
+name = "PROVIDENCE"
+page = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/BND_Municipalities_1997_spf/FeatureServer/0"
+credit = "RI Department of Transportation, RIGIS"
+terms = "RIGIS license."
 
 [crs]
 # Declared by the archive: NAD83(2011) / Rhode Island (ftUS) + NAVD88 height (ftUS).
@@ -67,28 +78,24 @@ exclude_classes = [8, 10, 16, 46, 56, 80, 83, 99]
 # "Discontinued" here covers pedestrian ways such as Canal Walk, so they keep a name but get no asphalt.
 footway_classes = [98]
 
-# Illustrative curb-to-curb widths in meters by E-911 road class. One-way streets use the second value.
+# Illustrative widths in meters by E-911 road class: curb to curb for two-way and one-way streets, then the
+# sidewalk. Streets lined with houses use house_sidewalk_m instead. Highways get no lamps, markings or sidewalk.
 [road_width_m]
-default = [9.0, 7.0]
-4 = [5.0, 4.5]
-9 = [5.0, 4.5]
-30 = [11.5, 8.5]
-40 = [13.0, 9.5]
-45 = [7.5, 7.5]
-50 = [15.0, 15.0]
-52 = [15.0, 15.0]
-55 = [7.5, 7.5]
+default = [9.0, 7.0, 4.6]
+4 = [5.0, 4.5, 1.0]
+9 = [5.0, 4.5, 1.0]
+30 = [11.5, 8.5, 4.6]
+35 = [11.5, 8.5, 4.6]
+40 = [13.0, 9.5, 4.6]
+45 = [7.5, 7.5, 0.6]
+50 = [15.0, 15.0, 0.6]
+52 = [15.0, 15.0, 0.6]
+55 = [7.5, 7.5, 0.6]
 
-# Pedestrian bridges, traced by eye on the 2020 aerial photo in local X, Z. The street layer has none.
-[[footbridges]]
-name = "Michael S. Van Leesten Memorial Bridge"
-width_m = 6.0
-points = [[366.0, 302.0], [405.0, 295.0], [440.0, 293.0], [475.0, 297.0], [508.0, 309.0]]
-
-[[footbridges]]
-name = "Waterplace Park footbridge"
-width_m = 3.0
-points = [[-243.0, -441.0], [-231.0, -407.0]]
+[streets]
+house_sidewalk_m = 2.2
+highway_classes = [45, 50, 52, 55]
+shopping_classes = [30, 35, 40]
 
 [aerial]
 id = "ortho2020"
@@ -108,14 +115,16 @@ page = "https://www.usgs.gov/3d-elevation-program"
 credit = "U.S. Geological Survey"
 terms = "Public domain."
 
-[trees]
-id = "pvd_trees"
-title = "Providence Tree Dataset"
-vintage = "2006 street tree inventory"
-url = "https://data.providenceri.gov/resource/b77h-59tz.json"
-page = "https://data.providenceri.gov/d/b77h-59tz"
-credit = "City of Providence"
-terms = "Open Data Commons Attribution."
+[lidar]
+id = "lidar2022"
+title = "USGS LiDAR points, Rhode Island (2022)"
+vintage = "2022"
+url = "https://usgs-lidar-public.s3.amazonaws.com/RI_Statewide_1_D22/"
+page = "https://registry.opendata.aws/usgs-lidar/"
+credit = "U.S. Geological Survey"
+terms = "Public domain."
+# The finest octree level read: about one point per square meter. Each further level doubles the download.
+depth = 9
 
 [camera]
 # Local meters: +X east, +Y up, -Z north.

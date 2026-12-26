@@ -1,6 +1,6 @@
-AREA ?= downtown
+AREA ?= providence
 
-.PHONY: setup inspect data dev test smoke build preview
+.PHONY: setup inspect data dev test smoke build preview deploy
 
 setup:
 	uv sync --locked
@@ -27,3 +27,16 @@ build:
 
 preview: build
 	npm --prefix web run preview
+
+# The built site, map data included, as the only commit on gh-pages. Each deploy replaces the last one.
+PAGES = git --git-dir=data/work/pages.git --work-tree=web/dist
+
+deploy: build
+	test -f web/dist/data/$(AREA)/manifest.json
+	rm -rf data/work/pages.git
+	touch web/dist/.nojekyll
+	$(PAGES) init -q -b gh-pages
+	$(PAGES) add -A
+	$(PAGES) commit -q -m "deploy: $$(git rev-parse HEAD)"
+	$(PAGES) push --force "$$(git remote get-url origin)" gh-pages
+	rm -rf data/work/pages.git

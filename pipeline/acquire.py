@@ -5,16 +5,16 @@ import json
 import os
 import sqlite3
 import subprocess
+import time
 import tomllib
 import urllib.parse
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pyproj
-
-from .geometry import FT_US
 
 ROOT = Path(__file__).resolve().parent.parent
 RAW, WORK = ROOT / "data/raw", ROOT / "data/work"
@@ -39,13 +39,11 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def study_square(config: dict) -> tuple[tuple[float, float], tuple[float, float, float, float]]:
-    """Origin and bounds in the projected CRS, in US survey feet."""
+def scene_origin(config: dict) -> tuple[float, float]:
+    """The local origin in the projected CRS, in US survey feet."""
     area = config["area"]
     to_projected = pyproj.Transformer.from_crs("EPSG:4326", config["crs"]["horizontal"], always_xy=True)
-    x, y = to_projected.transform(area["center_lon"], area["center_lat"])
-    half = area["side_m"] / 2 / FT_US
-    return (x, y), (x - half, y - half, x + half, y + half)
+    return to_projected.transform(area["center_lon"], area["center_lat"])
 
 
 # Building archive
@@ -187,6 +185,24 @@ def arcgis_layer(source: dict, bounds, wkid: int) -> tuple[list[dict], dict]:
 # Rasters and open-data tables
 
 
+def download(url: str, attempts: int = 4) -> tuple[str, bytes]:
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=180) as response:
+                return response.headers.get("content-type", ""), response.read()
+        except OSError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(5 * 2**attempt)
+    raise AssertionError("unreachable")
+
+
+def fetch_many(jobs: list[tuple], workers: int = 4) -> list:
+    """Run fetch_cached for each argument tuple, a few at a time, in order."""
+    with ThreadPoolExecutor(workers) as pool:
+        return list(pool.map(lambda job: fetch_cached(*job), jobs))
+
+
 def fetch_cached(name: str, url: str, params: dict, kind: str) -> tuple[Path, dict]:
     """Download one response into the cache, reusing it only for an identical request."""
     path = RAW / name
@@ -196,8 +212,7 @@ def fetch_cached(name: str, url: str, params: dict, kind: str) -> tuple[Path, di
         meta = json.loads(note.read_text())
         if meta["request"] == request:
             return path, meta
-    with urllib.request.urlopen(f"{url}?{urllib.parse.urlencode(params)}", timeout=180) as response:
-        content, body = response.headers.get("content-type", ""), response.read()
+    content, body = download(f"{url}?{urllib.parse.urlencode(params)}")
     # ArcGIS reports failures as JSON or HTML with a successful status.
     if kind not in content:
         raise RuntimeError(f"{name}: expected {kind}, received {content}: {body[:200]!r}")

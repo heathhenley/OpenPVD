@@ -1,26 +1,49 @@
-"""Terrain, bridge decks, street distances and the walkable grid, all in local meters."""
+"""Terrain, water, bridge decks, street distances and the walkable grid, all in local meters.
 
-import json
+A rectangle is (west, north, east, south) in X and Z. The street, lamp and walking grids cover one tile at a
+time, with PAD_M more on each side so that nothing changes at a tile's edge.
+"""
+
 from dataclasses import dataclass
 
 import numpy as np
 import shapely
 from PIL import Image, ImageDraw, ImageFilter
+from scipy import ndimage
 
-from .acquire import fetch_cached
+from .acquire import fetch_many
 from .geometry import FT_US, Rings, polygons_of, ring_arrays
+from .lidar import CELL_M, NONE
 
 STEP_M = 2.0  # terrain grid
 BLOCK_STEP_M = 1.0  # walking obstacles
 STREET_STEP_M = 0.5  # distance to the curb
 STREET_RANGE_M = 8.0
+PAD_M = 32.0
+CURB_M = 0.5
+SIDEWALK_M = 4.6  # as drawn by the viewer; the curb distance is stretched where a sidewalk is narrower
+TRUNK_CURB = 139  # in the curb picture, 0.7 m outside the curb
 LAMP_SPACING_M, LAMP_REACH_M = 30.0, 13.0
 MARKED_WIDTH_M = 6.0  # alleys and driveways get no markings
+TERRAIN_BLOCK = 1000  # points per side of one download
+WIDE_STEP_M = 25.0  # terrain of the whole city and its surroundings
 BANK_REACH_M = 3.0  # terrain this close to the shore slopes toward the river
+BANK_STEPS = 8  # terrain cells carried out over the water
+TIDAL_M = 1.0  # water below this level is the bay and its rivers, which run between walls
 WATER_DEPTH_M = 1.0
-DECK_THICKNESS_M = 1.0
-DECK_SIDEWALK_M = 2.5
-MIN_BRIDGE_M = 6.0
+DECK_THICKNESS_M, PARAPET_M = 1.2, 0.9
+DECK_PIECE_M = 12.0
+MIN_DECK_M2 = 40.0
+GRADE_BESIDE_M, GRADE_CELLS = 3.0, 2.5
+UNDER_DECK_M = 2.5  # more room than this below a deck means a road or path can pass
+UNDER_DECK = 40  # in the water picture, too low to count as water
+
+
+@dataclass
+class Water:
+    outline: object  # one polygon in local (X, -Z)
+    level: float
+    tidal: bool
 
 
 @dataclass
@@ -45,33 +68,80 @@ class Grid:
         rows, columns = self.values.shape
         return np.meshgrid(self.x0 + np.arange(columns) * self.step, self.z0 + np.arange(rows) * self.step)
 
+    def crop(self, rectangle) -> "Grid":
+        """The part inside a rectangle whose sides lie on grid lines. Shares memory with this grid."""
+        west, north, east, south = rectangle
+        c0, r0 = round((west - self.x0) / self.step), round((north - self.z0) / self.step)
+        c1, r1 = round((east - self.x0) / self.step), round((south - self.z0) / self.step)
+        rows, columns = self.values.shape
+        c0, r0, c1, r1 = max(c0, 0), max(r0, 0), min(c1, columns - 1), min(r1, rows - 1)
+        return Grid(self.x0 + c0 * self.step, self.z0 + r0 * self.step, self.step, self.values[r0 : r1 + 1, c0 : c1 + 1])
+
+    def around(self, outline, pad: float) -> "Grid":
+        """The part around a shape given in local (X, -Z)."""
+        x0, y0, x1, y1 = outline.bounds
+        west, north, east, south = x0 - pad, -y1 - pad, x1 + pad, -y0 + pad
+        snap = lambda v, origin, side: origin + side((v - origin) / self.step) * self.step  # noqa: E731
+        return self.crop((snap(west, self.x0, np.floor), snap(north, self.z0, np.floor), snap(east, self.x0, np.ceil), snap(south, self.z0, np.ceil)))
+
+    @property
+    def extent(self) -> tuple[float, float, float, float]:
+        rows, columns = self.values.shape
+        return self.x0, self.z0, self.x0 + (columns - 1) * self.step, self.z0 + (rows - 1) * self.step
+
 
 def projected_box(origin, west, north, east, south) -> str:
     x, y = origin
     return ",".join(f"{v:.4f}" for v in (x + west / FT_US, y - south / FT_US, x + east / FT_US, y - north / FT_US))
 
 
-def load_terrain(source: dict, origin, ground) -> tuple[Grid, dict]:
+def terrain_request(source: dict, name: str, origin, west: float, north: float, columns: int, rows: int, step: float):
     """Bare-earth NAVD88 meters, with pixel centers on the grid points."""
-    west, north, east, south = ground
-    columns, rows = round((east - west) / STEP_M) + 1, round((south - north) / STEP_M) + 1
-    half = STEP_M / 2
+    half = step / 2
+    box = (west - half, north - half, west + (columns - 0.5) * step, north + (rows - 0.5) * step)
     params = {
         "f": "image",
         "format": "tiff",
         "pixelType": "F32",
-        "bbox": projected_box(origin, west - half, north - half, east + half, south + half),
+        "compression": "LZW",  # the default leaves out blocks of flat water
+        "bbox": projected_box(origin, *box),
         "bboxSR": 6568,
         "imageSR": 6568,
         "size": f"{columns},{rows}",
         "interpolation": "RSP_BilinearInterpolation",
         "adjustAspectRatio": "false",
     }
-    path, meta = fetch_cached(f"{source['id']}/terrain.tif", source["url"], params, "image/tiff")
-    values = np.asarray(Image.open(path), dtype=float)
-    if values.shape != (rows, columns) or not np.isfinite(values).all() or np.abs(values).max() > 200:
-        raise RuntimeError(f"unusable terrain raster {values.shape}")
-    return Grid(west, north, STEP_M, values.copy()), meta
+    return f"{source['id']}/{name}.tif", source["url"], params, "image/tiff"
+
+
+def read_terrain(path, shape) -> np.ndarray:
+    values = np.asarray(Image.open(path), dtype=np.float32)
+    if values.shape != shape or not np.isfinite(values).all() or np.abs(values).max() > 300:
+        raise RuntimeError(f"unusable terrain raster {path.name} {values.shape}")
+    return values
+
+
+def load_terrain(source: dict, origin, extent, wide_extent) -> tuple[Grid, Grid, list[dict]]:
+    """The city on a fine grid, and the city with its surroundings on a coarse one."""
+    west, north, east, south = extent
+    columns, rows = round((east - west) / STEP_M) + 1, round((south - north) / STEP_M) + 1
+    blocks = [
+        (r, c, min(TERRAIN_BLOCK, rows - r), min(TERRAIN_BLOCK, columns - c))
+        for r in range(0, rows, TERRAIN_BLOCK)
+        for c in range(0, columns, TERRAIN_BLOCK)
+    ]
+    jobs = [
+        terrain_request(source, f"{r}-{c}", origin, west + c * STEP_M, north + r * STEP_M, width, height, STEP_M)
+        for r, c, height, width in blocks
+    ]
+    x, z = wide_extent[:2]
+    size = [round((wide_extent[i + 2] - wide_extent[i]) / WIDE_STEP_M) + 1 for i in (0, 1)]
+    results = fetch_many([*jobs, terrain_request(source, "wide", origin, x, z, *size, WIDE_STEP_M)])
+    values = np.empty((rows, columns), np.float32)
+    for (r, c, height, width), (path, _) in zip(blocks, results):
+        values[r : r + height, c : c + width] = read_terrain(path, (height, width))
+    wide = read_terrain(results[-1][0], (size[1], size[0])).copy()
+    return Grid(west, north, STEP_M, values), Grid(x, z, WIDE_STEP_M, wide), [meta for _, meta in results]
 
 
 def cells_inside(grid: Grid, shape) -> np.ndarray:
@@ -80,15 +150,32 @@ def cells_inside(grid: Grid, shape) -> np.ndarray:
     return shapely.contains_xy(shape, x, -z)
 
 
-def raise_banks(terrain: Grid, water) -> float:
-    """Carry street level out over the water, in place, and return the water level.
+def water_bodies(water, terrain: Grid, wide: Grid) -> list[Water]:
+    """Each stretch of water with its own level, because ponds lie far above the bay."""
+    west, north, east, south = terrain.extent
+    fine = shapely.box(west, -south, east, -north)
+    bodies = []
+    for polygon in polygons_of(water):
+        grid = terrain if polygon.intersection(fine).area > 0.5 * polygon.area else wide
+        near = grid.around(polygon, 0)
+        inner = polygon.buffer(-BANK_REACH_M)
+        found = near.values[cells_inside(near, inner)] if not inner.is_empty else np.empty(0)
+        if not len(found):
+            point = polygon.representative_point()
+            found = grid.sample(point.x, -point.y)
+        level = float(np.median(found))
+        bodies.append(Water(polygon, level, level < TIDAL_M))
+    return bodies
 
-    Providence's rivers run between vertical walls, which a 2 m grid would smear into slopes. The viewer
-    cuts the ground at the exact shoreline instead, and bank_walls closes the gap.
+
+def raise_banks(terrain: Grid, water) -> None:
+    """Carry street level a little way out over the water, in place.
+
+    Providence's tidal rivers run between vertical walls, which a 2 m grid would smear into slopes. The
+    viewer cuts the ground at the exact shoreline instead, and bank_walls closes the gap.
     """
-    level = float(np.median(terrain.values[cells_inside(terrain, water.buffer(-BANK_REACH_M))]))
     values, unknown = terrain.values, cells_inside(terrain, water.buffer(BANK_REACH_M))
-    while unknown.any():
+    for _ in range(BANK_STEPS):
         total, count = np.zeros_like(values), np.zeros_like(values)
         for di, dj in ((0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
             i, j = np.ogrid[: values.shape[0], : values.shape[1]]
@@ -97,19 +184,18 @@ def raise_banks(terrain: Grid, water) -> float:
             total += np.where(known, values[i, j], 0)
             count += known
         reached = unknown & (count > 0)
-        if not reached.any():
-            raise RuntimeError("the scene is all water")
         values[reached] = total[reached] / count[reached]
         unknown &= ~reached
-    return level
 
 
-def bank_walls(water, terrain: Grid, level: float, ground) -> list[Rings]:
-    """Walls facing the river from below the water up to the bank. The scene's own edge gets none."""
-    west, north, east, south = ground
-    edge = shapely.box(west, -south, east, -north).exterior.buffer(0.01)
+def bank_walls(water, terrain: Grid, level: float) -> list[Rings]:
+    """Walls facing the water from below its surface up to the bank. The terrain's own edge gets none."""
+    west, north, east, south = terrain.extent
+    box = shapely.box(west, -south, east, -north)
+    edge = box.exterior.buffer(0.01)
+    shapely.prepare(edge)
     faces = []
-    for polygon in polygons_of(water):
+    for polygon in polygons_of(shapely.intersection(water, box)):
         for c in ring_arrays(shapely.geometry.polygon.orient(polygon.segmentize(4))):
             top = terrain.sample(c[:, 0], -c[:, 1])
             for a, b, ta, tb in zip(c[:-1], c[1:], top[:-1], top[1:]):
@@ -123,11 +209,14 @@ def bank_walls(water, terrain: Grid, level: float, ground) -> list[Rings]:
     return faces
 
 
-def water_mask(water, ground) -> np.ndarray:
-    """Share of each street-grid cell under water. The viewer cuts the ground where it passes half."""
+def water_mask(water, ground, size: tuple[int, int] | None = None) -> np.ndarray:
+    """Share of each cell under water, on the street grid or a given (columns, rows).
+
+    The viewer cuts the ground where it passes half.
+    """
     west, north, east, south = ground
-    columns, rows = round((east - west) / STREET_STEP_M), round((south - north) / STREET_STEP_M)
-    fine = 4
+    columns, rows = size or (round((east - west) / STREET_STEP_M), round((south - north) / STREET_STEP_M))
+    fine = 1 if size else 4
     image = Image.new("L", (columns * fine, rows * fine))
     draw = ImageDraw.Draw(image)
     scale = np.array([columns * fine / (east - west), rows * fine / (south - north)])
@@ -139,74 +228,179 @@ def water_mask(water, ground) -> np.ndarray:
     return np.asarray(image.resize((columns, rows), Image.BOX).filter(ImageFilter.GaussianBlur(1.2)))
 
 
-def bridge_decks(roads: list[dict], water, terrain: Grid) -> list[dict]:
-    """A flat-sided deck wherever a street crosses water, level between its two banks.
+@dataclass
+class Decks:
+    outline: object  # every deck in local (X, -Z)
+    heights: Grid  # NaN away from decks
 
-    Bare-earth terrain has no bridges, so without these a street would drop into the river.
+    def sample(self, x, z) -> np.ndarray:
+        """Deck height, or NaN away from the decks."""
+        g = self.heights
+        smooth = g.sample(x, z)
+        rows, columns = g.values.shape
+        j = np.rint((np.asarray(x) - g.x0) / g.step).astype(int).clip(0, columns - 1)
+        i = np.rint((np.asarray(z) - g.z0) / g.step).astype(int).clip(0, rows - 1)
+        return np.where(np.isnan(smooth), g.values[i, j], smooth)
+
+
+def bridge_decks(bridges: np.ndarray, extent) -> Decks:
+    """Decks from the survey's bridge points: where they lie, and how high.
+
+    Bare-earth terrain has no bridges, so without these a highway would drop to every street it crosses.
     """
-    decks = []
-    banks = water.buffer(3)
+    west, north, east, south = extent
+    present = bridges != NONE
+    # Points are about a meter apart, so close the gaps between them.
+    disk = np.hypot(*np.mgrid[-2:3, -2:3]) <= 2.3
+    solid = ndimage.binary_closing(present, disk) | present
+    labels, _ = ndimage.label(solid, np.ones((3, 3)))
+    columns, rows = round((east - west) / STEP_M) + 1, round((south - north) / STEP_M) + 1
+    heights = np.full((rows, columns), np.nan, np.float32)
+    outlines, margin = [], 10
+    for label, (rs, cs) in enumerate(ndimage.find_objects(labels), 1):
+        r0, c0 = max(rs.start - margin, 0), max(cs.start - margin, 0)
+        view = np.s_[r0 : rs.stop + margin, c0 : cs.stop + margin]
+        own = labels[view] == label
+        if own.sum() * CELL_M**2 < MIN_DECK_M2:
+            continue
+        known = own & present[view]
+        weight = ndimage.gaussian_filter(known.astype(np.float32), 2.0)
+        total = ndimage.gaussian_filter(np.where(known, bridges[view] / 100, 0).astype(np.float32), 2.0)
+        surface = total / np.maximum(weight, 1e-6)
+        # One more meter all around, so a deck meets the ground at its ends.
+        own = ndimage.binary_dilation(own, np.ones((3, 3)))
+        own = ndimage.gaussian_filter(own.astype(np.float32), 2.0) > 0.5  # irons out ragged edges
+        boxes = []
+        for r in np.flatnonzero(own.any(axis=1)):
+            edges = np.flatnonzero(np.diff(np.r_[0, own[r].astype(np.int8), 0]))
+            for a, b in edges.reshape(-1, 2):
+                x, z = west + (c0 + np.array([a, b])) * CELL_M, north + (r0 + r) * CELL_M
+                boxes.append(shapely.box(x[0], -(z + CELL_M), x[1], -z))
+        outlines.append(shapely.union_all(boxes).buffer(0).simplify(1.3))
+        # Raster cells are 1 m with centers at the half meter; grid points lie on even meters.
+        wider = ndimage.binary_dilation(own, np.ones((3, 3)), iterations=2)
+        step = round(STEP_M / CELL_M)
+        ri, ci = np.arange(-(-r0 // step) * step, r0 + own.shape[0], step), np.arange(-(-c0 // step) * step, c0 + own.shape[1], step)
+        pick = np.ix_(ri - r0, ci - c0)
+        target = heights[np.ix_(ri // step, ci // step)]
+        heights[np.ix_(ri // step, ci // step)] = np.where(wider[pick], surface[pick], target)
+    return Decks(shapely.union_all(outlines), Grid(west, north, STEP_M, heights))
+
+
+def deck_faces(decks: Decks, terrain: Grid) -> list[Rings]:
+    """Tops, undersides and sides. A parapet stands wherever stepping off would be a fall."""
+    faces = []
+    lift = lambda c: np.column_stack([c[:, 0], decks.sample(c[:, 0], -c[:, 1]), -c[:, 1]])  # noqa: E731
+    for polygon in polygons_of(decks.outline):
+        x0, y0, x1, y1 = polygon.bounds
+        xs, ys = (np.arange(np.floor(a / DECK_PIECE_M), np.ceil(b / DECK_PIECE_M)) * DECK_PIECE_M for a, b in ((x0, x1), (y0, y1)))
+        gx, gy = (g.ravel() for g in np.meshgrid(xs, ys))
+        cells = shapely.box(gx, gy, gx + DECK_PIECE_M, gy + DECK_PIECE_M)
+        shapely.prepare(polygon)
+        pieces = shapely.intersection(cells[shapely.intersects(cells, polygon)], polygon)
+        for part in (p for piece in pieces for p in polygons_of(piece)):
+            for triangle in shapely.get_parts(shapely.constrained_delaunay_triangles(part)):
+                c = lift(np.asarray(shapely.geometry.polygon.orient(triangle).exterior.coords)[:, :2])
+                faces += [[c], [c[::-1] - [0, DECK_THICKNESS_M, 0]]]
+        for ring in ring_arrays(shapely.geometry.polygon.orient(polygon.segmentize(DECK_PIECE_M / 2))):
+            c = lift(ring)
+            clear = c[:, 1] - terrain.sample(c[:, 0], c[:, 2]) > UNDER_DECK_M
+            for a, b, high in zip(c[:-1], c[1:], clear[:-1] & clear[1:]):
+                low, top = np.array([0, DECK_THICKNESS_M, 0]), np.array([0, PARAPET_M if high else 0.0, 0])
+                faces += [[np.array([a - low, b - low, b + top, a - low])], [np.array([a - low, b + top, a + top, a - low])]]
+                if high:
+                    faces += [[np.array([b, a, a + top, b])], [np.array([b, a + top, b + top, b])]]
+    return faces
+
+
+def sort_levels(roads: list[dict], decks: Decks, terrain: Grid) -> list[dict]:
+    """Cut each road where it passes under a deck, and mark the roads that run on one with `on_deck`.
+
+    A stretch that leaves a deck shows its level there: either it meets the ground at deck height, or the
+    ground is far below. A stretch that starts or ends in the middle of a deck takes the level of the road it
+    joins, because the source splits roads only where they really meet.
+    """
+    shapely.prepare(decks.outline)
+    stretches = []
+    joints: dict = {}
+    for i, road in enumerate(roads):
+        if not decks.outline.intersects(road["line"]):
+            continue
+        for part in shapely.get_parts(shapely.line_merge(shapely.intersection(road["line"], decks.outline))):
+            if part.geom_type != "LineString" or part.length < 1:
+                continue
+            c = np.asarray(part.coords)[:, :2]
+            above = below = False
+            for end, inner in ((c[0], c[1]), (c[-1], c[-2])):
+                outward = unit(end - inner)
+                (dx, dy), out = end - outward, end + outward * 6
+                if decks.outline.contains(shapely.Point(end + outward)):
+                    joints.setdefault(tuple(np.round(end).tolist()), []).append(len(stretches))
+                elif decks.sample(dx, -dy) - terrain.sample(out[0], -out[1]) > UNDER_DECK_M:
+                    below = True
+                else:
+                    above = True
+            stretches.append({"road": i, "part": part, "above": True if above else False if below else None})
+    spread = [k for k, s in enumerate(stretches) if s["above"] is not None]
+    meets: dict = {}
+    for group in joints.values():
+        for k in group:
+            meets.setdefault(k, set()).update(group)
+    while spread:
+        k = spread.pop(0)
+        for other in sorted(meets.get(k, ())):
+            if stretches[other]["above"] is None:
+                stretches[other]["above"] = stretches[k]["above"]
+                spread.append(other)
+    cut, on_deck = {}, set()
+    for s in stretches:
+        if s["above"] is False:
+            cut.setdefault(s["road"], []).append(s["part"].buffer(0.01))
+        else:
+            on_deck.add(s["road"])
+    kept = []
+    for i, road in enumerate(roads):
+        line = shapely.difference(road["line"], shapely.union_all(cut[i])) if i in cut else road["line"]
+        if not line.is_empty:
+            kept.append({**road, "line": line, "on_deck": i in on_deck})
+    return kept
+
+
+def grade_streets(terrain: Grid, roads: list[dict], decks: Decks) -> None:
+    """Smooth the ground along streets, in place. The survey's small bumps would make curbs and markings wobble.
+
+    Only heights from the street itself are averaged, and the ground beside bridges stays as surveyed, so
+    walls and embankments keep their edges.
+    """
+    rows, columns = terrain.values.shape
+    image = Image.new("1", (columns, rows))
+    draw = ImageDraw.Draw(image)
     for road in roads:
+        if road["footway"]:
+            continue
+        width = round((road["width"] + 2 * GRADE_BESIDE_M) / terrain.step)
         for line in shapely.get_parts(road["line"]):
-            for part in shapely.get_parts(shapely.line_merge(shapely.intersection(line, banks))):
-                if part.geom_type != "LineString" or part.length < MIN_BRIDGE_M:
-                    continue
-                points = np.array(part.segmentize(4).coords)[:, :2]
-                along = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
-                # Read each bank a little inland, clear of the sloping shore.
-                ends = [points[0] + unit(points[0] - points[1]) * 6, points[-1] + unit(points[-1] - points[-2]) * 6]
-                low, high = (float(terrain.sample(e[0], -e[1])) for e in ends)
-                decks.append(
-                    {
-                        "name": road["name"],
-                        "points": points,
-                        "height": low + (high - low) * along / along[-1],
-                        "half_width": road["width"] / 2 + (0 if road["footway"] else DECK_SIDEWALK_M),
-                    }
-                )
-    return decks
+            points = (np.asarray(line.coords)[:, :2] * [1, -1] - [terrain.x0, terrain.z0]) / terrain.step
+            draw.line([tuple(p) for p in points], fill=1, width=width, joint="curve")
+    street = np.asarray(image) & np.isnan(decks.heights.values)
+    weight = street.astype(np.float32)
+    share = ndimage.gaussian_filter(weight, GRADE_CELLS)
+    smooth = ndimage.gaussian_filter(terrain.values * weight, GRADE_CELLS) / np.maximum(share, 1e-6)
+    terrain.values[street] = smooth[street]
 
 
 def unit(v: np.ndarray) -> np.ndarray:
     return v / max(np.linalg.norm(v), 1e-9)
 
 
-def deck_faces(deck: dict) -> list[Rings]:
-    p, y = deck["points"], deck["height"]
-    tangent = np.gradient(p, axis=0)
-    tangent /= np.linalg.norm(tangent, axis=1, keepdims=True)
-    side = np.column_stack([-tangent[:, 1], tangent[:, 0]]) * deck["half_width"]
-    corner = lambda q, h: np.column_stack([q[:, 0], h, -q[:, 1]])  # noqa: E731
-    left, right = corner(p + side, y), corner(p - side, y)
-    drop = np.array([0, DECK_THICKNESS_M, 0])
-    faces = []
-    for i in range(len(p) - 1):
-        a, b, c, d = right[i], right[i + 1], left[i + 1], left[i]
-        for quad in ([a, b, c, d], [d - drop, c - drop, b - drop, a - drop], [a - drop, b - drop, b, a], [c - drop, d - drop, d, c]):
-            # Two triangles, because a curving deck is not planar.
-            faces += [[np.array([quad[0], quad[1], quad[2], quad[0]])], [np.array([quad[0], quad[2], quad[3], quad[0]])]]
-    return faces
-
-
-def walkable(terrain: Grid, decks: list[dict], buildings, water) -> tuple[Grid, np.ndarray]:
-    """Height underfoot including decks, and a 1 m grid of cells a walker cannot enter."""
-    walk = Grid(terrain.x0, terrain.z0, terrain.step, terrain.values.copy())
-    x, z = walk.points()
-    shapes = []
-    for deck in decks:
-        line = shapely.LineString(deck["points"])
-        shapes.append(line.buffer(deck["half_width"], cap_style="flat"))
-        # Two extra meters keep interpolation at the deck's edge from dipping toward the riverbed.
-        inside = shapely.contains_xy(line.buffer(deck["half_width"] + 2, cap_style="square"), x, -z)
-        distance = shapely.line_locate_point(line, shapely.points(x[inside], -z[inside]))
-        along = np.r_[0, np.cumsum(np.linalg.norm(np.diff(deck["points"], axis=0), axis=1))]
-        walk.values[inside] = np.maximum(walk.values[inside], np.interp(distance, along, deck["height"]))
-    rows = int((terrain.values.shape[0] - 1) * terrain.step / BLOCK_STEP_M) + 1
-    columns = int((terrain.values.shape[1] - 1) * terrain.step / BLOCK_STEP_M) + 1
-    fine = Grid(terrain.x0, terrain.z0, BLOCK_STEP_M, np.zeros((rows, columns), bool))
-    crossing = shapely.union_all(shapes).buffer(0.5) if shapes else shapely.Polygon()
-    blocked = cells_inside(fine, buildings) | cells_inside(fine, shapely.difference(water, crossing))
-    return walk, blocked
+def walkable(terrain: Grid, decks: Decks | None, buildings, water) -> np.ndarray:
+    """A 1 m grid of cells a walker cannot enter: buildings, and water without a bridge."""
+    west, north, east, south = terrain.extent
+    rows, columns = round((south - north) / BLOCK_STEP_M) + 1, round((east - west) / BLOCK_STEP_M) + 1
+    fine = Grid(west, north, BLOCK_STEP_M, np.zeros((rows, columns), bool))
+    if decks is not None:
+        water = shapely.difference(water, decks.outline)
+    return cells_inside(fine, buildings) | cells_inside(fine, water)
 
 
 def street_grids(roads: list[dict], ground) -> tuple[np.ndarray, np.ndarray]:
@@ -214,16 +408,18 @@ def street_grids(roads: list[dict], ground) -> tuple[np.ndarray, np.ndarray]:
 
     The first is meters from the nearest curb, negative on the roadway, over +-STREET_RANGE_M. The second
     lets the viewer paint markings: signed meters from the center line over the same range, meters to the
-    curb of the nearest crossing street from 0 to STREET_RANGE_M, and whether traffic runs both ways.
+    curb of the nearest crossing street from 0 to STREET_RANGE_M, and whether to paint a center line.
     """
     west, north, east, south = ground
     columns, rows = round((east - west) / STREET_STEP_M), round((south - north) / STREET_STEP_M)
     far = lambda: np.full((rows, columns), STREET_RANGE_M, dtype=np.float32)  # noqa: E731
     curb, own, other, center, both = far(), far(), far(), far(), np.zeros((rows, columns), np.uint8)
+    major = np.zeros((rows, columns), bool)
     names = sorted({(r["name"] or "", r["width"]) for r in roads if not r["footway"]})
     # Pieces of one street meet end to end, so only a street with another name counts as crossing it.
     for name in dict.fromkeys(n for n, _ in names):
         street, middle, two_way = far(), far(), np.zeros((rows, columns), np.uint8)
+        edge, busy, marked = far(), np.zeros((rows, columns), bool), False
         for road in roads:
             if road["footway"] or (road["name"] or "") != name:
                 continue
@@ -248,12 +444,21 @@ def street_grids(roads: list[dict], ground) -> tuple[np.ndarray, np.ndarray]:
                     closer = distance < street[view]
                     street[view][closer] = distance[closer]
                     middle[view][closer] = np.broadcast_to((x * d[1] - z * d[0]) / length, closer.shape)[closer]
-                    two_way[view][closer] = 255 * road["two_way"]
-        np.minimum(curb, street, out=curb)
-        if max(w for n, w in names if n == name) < MARKED_WIDTH_M:
+                    two_way[view][closer] = 255 * (road["two_way"] and road["major"])
+                    busy[view][closer] = road["major"]
+                    marked |= not road["highway"]
+                    # Stretch from a little way out, because a bend right at the curb would make it wobble.
+                    stretch = (SIDEWALK_M - CURB_M) / (road["sidewalk"] - CURB_M)
+                    outside = np.where(distance > CURB_M, CURB_M + (distance - CURB_M) * stretch, distance)
+                    np.minimum(edge[view], outside, out=edge[view])
+        np.minimum(curb, edge, out=curb)
+        if not marked or max(w for n, w in names if n == name) < MARKED_WIDTH_M:
             continue
         first = street < own
-        other = np.where(first, own, np.minimum(other, street))
+        # Two quiet streets meet without crosswalks.
+        crossing = np.where(first, own, street)
+        other = np.where(busy | major, np.minimum(other, crossing), other)
+        major = np.where(first, busy, major)
         own, center, both = np.where(first, street, own), np.where(first, middle, center), np.where(first, two_way, both)
     span = lambda v, low, high: np.clip(np.rint((v - low) / (high - low) * 255), 0, 255).astype(np.uint8)  # noqa: E731
     r = STREET_RANGE_M
@@ -268,7 +473,7 @@ def place_lamps(roads: list[dict], curb: np.ndarray, blocked: np.ndarray, ground
     y, x = np.mgrid[-reach : reach + 1, -reach : reach + 1] * STREET_STEP_M / LAMP_REACH_M
     pool = np.clip(1 - np.hypot(x, y), 0, 1) ** 1.6
     for road in roads:
-        if road["footway"] or road["width"] < MARKED_WIDTH_M:
+        if road["footway"] or road["highway"] or road["width"] < MARKED_WIDTH_M:
             continue
         for line in shapely.get_parts(road["line"]):
             for k in range(int(line.length / LAMP_SPACING_M + 0.5)):
@@ -289,27 +494,24 @@ def place_lamps(roads: list[dict], curb: np.ndarray, blocked: np.ndarray, ground
     return lamps, np.rint(glow * 255).astype(np.uint8)
 
 
-def load_trees(source: dict, box_wgs84, to_local, blocked: np.ndarray, ground) -> tuple[dict, dict]:
-    """Street trees as [x, z, trunk diameter in inches, species index], away from buildings and water."""
-    west, south, east, north = box_wgs84
-    params = {
-        "$where": f"within_box(the_geom,{north:.6f},{west:.6f},{south:.6f},{east:.6f})",
-        "$select": "the_geom,spp,dbh",
-        "$order": ":id",
-        "$limit": 20000,
-    }
-    path, meta = fetch_cached(f"{source['id']}/trees.json", source["url"], params, "json")
-    rows = json.loads(path.read_text())
-    species = sorted({r.get("spp") or "Unknown" for r in rows})
-    trees, dropped = [], 0
-    for r in rows:
-        x, y = to_local(*r["the_geom"]["coordinates"])
-        i, j = round((-y - ground[1]) / BLOCK_STEP_M), round((x - ground[0]) / BLOCK_STEP_M)
-        if not (0 <= i < blocked.shape[0] and 0 <= j < blocked.shape[1]) or blocked[i, j]:
-            dropped += 1
-            continue
-        trees.append([round(x, 2), round(-y, 2), float(r.get("dbh") or 6), species.index(r.get("spp") or "Unknown")])
-    return {"species": species, "trees": trees}, {**meta, "read": len(rows), "used": len(trees), "dropped": dropped}
+def plant_beside_streets(trees: np.ndarray, curb: np.ndarray, blocked: np.ndarray, ground) -> np.ndarray:
+    """Move trunks off roadways and out of walls, because a tree's highest point may hang over either.
+
+    trees: x, z, height, crown radius. A tree with no open ground under its crown is dropped.
+    """
+    west, north, *_ = ground
+    closed = curb < TRUNK_CURB
+    step = round(BLOCK_STEP_M / STREET_STEP_M)
+    closed |= np.repeat(np.repeat(blocked[:-1, :-1], step, 0), step, 1)
+    away, (rows, columns) = ndimage.distance_transform_edt(closed, return_indices=True)
+    r = ((trees[:, 1] - north) / STREET_STEP_M).astype(int)
+    c = ((trees[:, 0] - west) / STREET_STEP_M).astype(int)
+    near = away[r, c] * STREET_STEP_M <= trees[:, 3] + 1
+    moved = trees.copy()
+    shift = closed[r, c]
+    moved[shift, 0] = west + (columns[r, c][shift] + 0.5) * STREET_STEP_M
+    moved[shift, 1] = north + (rows[r, c][shift] + 0.5) * STREET_STEP_M
+    return moved[near]
 
 
 def skirt(outline, base: float, terrain: Grid) -> list[Rings]:

@@ -43,7 +43,7 @@ function cautions(f: Feature): string[] {
 		out.push('The mesh carries another building’s ID in the source. It was matched to this footprint by shape.')
 	}
 	if (f.flags.includes('no_footprint_match')) out.push('No footprint matches this mesh.')
-	if (f.crosses_boundary) out.push('This building crosses the edge of the study area and is shown whole.')
+	if (f.crosses_boundary) out.push('This building crosses the city line and is shown whole.')
 	return out
 }
 

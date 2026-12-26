@@ -87,6 +87,7 @@ export class Sky {
 	private reflections?: THREE.WebGLRenderTarget
 	private drops?: ReturnType<typeof precipitation>
 	private wind: [number, number] = [0, 0]
+	private haze = 0
 	private stop?: () => void
 
 	constructor(
@@ -130,7 +131,7 @@ export class Sky {
 		this.scene.background = new THREE.Color('#e4e5e3')
 		this.scene.environment = null
 		this.fog.color.set('#e4e5e3')
-		this.fog.density = 0.00012
+		this.haze = 0.00012
 		this.sun.color.set('#fff6e8')
 		this.sun.intensity = 1.9
 		this.fill.color.set('#f7f9ff')
@@ -159,7 +160,7 @@ export class Sky {
 		this.night.value = night
 		this.wet.value = look.precipitation === 'rain' ? 1 : 0
 		this.fog.color.copy(blend(p.haze, NIGHT.haze))
-		this.fog.density = look.foggy ? 0.0016 : look.precipitation ? 0.00062 : 0.00042
+		this.haze = look.foggy ? 0.0016 : look.precipitation ? 0.00062 : 0.00042
 
 		// By night the same lamp stands in for the moon.
 		const overcast = THREE.MathUtils.smoothstep(look.cloudBias, 0.08, 0.47)
@@ -207,6 +208,8 @@ export class Sky {
 	/** Keep the dome around the eye and move clouds and drops with the wind. */
 	update(camera: THREE.Camera, dt: number, groundY: number) {
 		this.dome.position.copy(camera.position)
+		// Haze lies low, so a higher viewpoint sees farther across the city.
+		this.fog.density = this.haze / (1 + Math.max(0, camera.position.y - groundY) / 160) ** 0.65
 		this.uniforms.cloudShift.value.x += (this.wind[0] * dt) / 800
 		this.uniforms.cloudShift.value.y += (this.wind[1] * dt) / 800
 		if (!this.drops) return

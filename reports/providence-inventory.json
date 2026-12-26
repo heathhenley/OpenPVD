@@ -10,15 +10,15 @@
   "sha256": "6838b4b8fc6e510bf04fb559077a229389cfd0080856566c7b3d42ee03da3e65",
   "bytes": 595102142
  },
- "read_near_study_area": {
-  "meshes": 236,
-  "footprints": 246
+ "read_around_the_city": {
+  "meshes": 62465,
+  "footprints": 62419
  },
  "source_heights_m": {
   "null": 0,
   "nonpositive": 0,
-  "under_2m": 1,
-  "median": 20.22,
+  "under_2m": 24,
+  "median": 8.14,
   "max": 121.77
  },
  "trace": {

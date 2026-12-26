@@ -5,6 +5,8 @@ const EYE_M = 1.7
 const WALK_MPS = 2.4
 const RUN_MPS = 8
 const BODY_M = 0.7
+/** A taller step than this, up or down, is a wall or a drop. */
+const STEP_M = 1.2
 const LOOK_LIMIT = 1.35
 const KEYS: Record<string, [forward: number, right: number]> = {
 	KeyW: [1, 0],
@@ -20,6 +22,7 @@ const TURNS: Record<string, number> = { ArrowLeft: 1, ArrowRight: -1, KeyQ: 1, K
 export class Walker {
 	active = false
 	private readonly stick = { forward: 0, right: 0 }
+	private feet = 0
 	private yaw = 0
 	private pitch = 0
 	private readonly held = new Set<string>()
@@ -70,7 +73,8 @@ export class Walker {
 		this.stopMoving()
 		this.yaw = Math.atan2(-(lookX - x), -(lookZ - z))
 		this.pitch = 0.09
-		this.camera.position.set(x, this.terrain.floor(x, z) + EYE_M, z)
+		this.feet = this.terrain.floor(x, z)
+		this.camera.position.set(x, this.feet + EYE_M, z)
 		this.aim()
 	}
 
@@ -98,6 +102,10 @@ export class Walker {
 		this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ')
 	}
 
+	private isOpen(x: number, z: number, reachX: number, reachZ: number) {
+		return !this.terrain.isBlocked(x + reachX, z + reachZ) && Math.abs(this.terrain.floor(x, z, this.feet) - this.feet) < STEP_M
+	}
+
 	/** Step forward in time. Movement along a wall slides instead of stopping. */
 	update(dt: number) {
 		let { forward, right } = this.stick
@@ -116,13 +124,13 @@ export class Walker {
 			// Short steps, so a slow frame cannot jump through a thin wall.
 			const steps = Math.ceil(pace / 0.4)
 			for (let i = 0; i < steps; i++) {
-				if (!this.terrain.isBlocked(p.x + dx / steps + Math.sign(dx) * BODY_M, p.z)) p.x += dx / steps
-				if (!this.terrain.isBlocked(p.x, p.z + dz / steps + Math.sign(dz) * BODY_M)) p.z += dz / steps
+				if (this.isOpen(p.x + dx / steps, p.z, Math.sign(dx) * BODY_M, 0)) p.x += dx / steps
+				if (this.isOpen(p.x, p.z + dz / steps, 0, Math.sign(dz) * BODY_M)) p.z += dz / steps
 			}
 		}
 		const p = this.camera.position
-		const floor = this.terrain.floor(p.x, p.z) + EYE_M
-		p.y += (floor - p.y) * Math.min(1, dt * 12)
+		this.feet = this.terrain.floor(p.x, p.z, this.feet)
+		p.y += (this.feet + EYE_M - p.y) * Math.min(1, dt * 12)
 		this.aim()
 	}
 

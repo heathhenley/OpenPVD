@@ -5,13 +5,23 @@ from dataclasses import dataclass, field
 import numpy as np
 import shapely
 
-from .geometry import FT_US, Mesh, extrude, orient_outward, parse_surfaces, polygons_of, to_local, triangulate
+from .geometry import (
+    FT_US,
+    Mesh,
+    extrude,
+    orient_outward,
+    parse_surfaces,
+    polygons_of,
+    to_local,
+    triangulate,
+)
 
 DUPLICATE_IOU = 0.99
 OVERLAP_LIMIT = 0.2  # share of a mesh-less footprint already covered by placed buildings
 BELOW_BASE_M = 0.1
 PEAK_TOLERANCE_M = 1.0
 COURTYARD_MIN_M2 = 20.0
+OUTSIDE = "outside the city"
 
 
 @dataclass
@@ -72,14 +82,31 @@ def convert_mesh(wkb: bytes, base_ft: float, origin) -> Mesh:
     return triangulate(faces)
 
 
-def assemble(meshes: list[dict], footprints: list[dict], origin, half_m: float, config: dict) -> Scene:
-    """Build every feature that meets the study square.
+def prepare_mesh(job: tuple) -> tuple:
+    """(mesh, outline, None) or (None, None, why not). Top level, so a process pool can run it."""
+    wkb, base_ft, origin = job
+    try:
+        mesh = convert_mesh(wkb, base_ft, origin)
+    except ValueError as error:
+        return None, None, str(error)
+    if not len(mesh.indices) or not np.isfinite(mesh.positions).all():
+        return None, None, "no usable triangles"
+    return mesh, mesh.roof_outline(), None
+
+
+def prepare_block(job: tuple) -> Mesh:
+    return triangulate(extrude(*job))
+
+
+def assemble(meshes: list[dict], footprints: list[dict], origin, area, config: dict, run=map) -> Scene:
+    """Build every feature that meets the area, a planar shape in local (X, -Z).
 
     meshes: OBJECTID, BuildingID, min_z and max_z in meters, and the 3D surface as wkb in US survey feet.
     footprints: bID, wkb, and optionally a verified height_m for extrusion.
+    run: how to map the slow, independent steps, such as a process pool's map.
     """
     prefix = config["buildings"]["source_id"]
-    square = shapely.box(-half_m, -half_m, half_m, half_m)
+    shapely.prepare(area)
     excluded, rejected, notes = [], [], []
 
     planar, heights = {}, {}
@@ -91,8 +118,8 @@ def assemble(meshes: list[dict], footprints: list[dict], origin, half_m: float, 
             shape = shapely.make_valid(shape)
         if not polygons_of(shape):
             rejected.append({"layer": "footprints", "id": row["bID"], "reason": "no polygon area"})
-        elif not shape.intersects(square):
-            excluded.append({"layer": "footprints", "id": row["bID"], "reason": "outside the study square"})
+        elif not shape.intersects(area):
+            excluded.append({"layer": "footprints", "id": row["bID"], "reason": OUTSIDE})
         else:
             planar[row["bID"]] = shape
             heights[row["bID"]] = row.get("height_m")
@@ -104,20 +131,15 @@ def assemble(meshes: list[dict], footprints: list[dict], origin, half_m: float, 
     buildings: list[Building] = []
     placed: dict = {}
     flipped = dropped_faces = 0
-    for row in meshes:
+    prepared = run(prepare_mesh, ((row["wkb"], row["min_z"] / FT_US, origin) for row in meshes))
+    for row, (mesh, outline, problem) in zip(meshes, prepared):
         ident = {"layer": "meshes", "id": row["BuildingID"], "objectid": row["OBJECTID"]}
-        try:
-            mesh = convert_mesh(row["wkb"], row["min_z"] / FT_US, origin)
-        except ValueError as error:
-            rejected.append({**ident, "reason": str(error)})
+        if problem:
+            rejected.append({**ident, "reason": problem})
             continue
         dropped_faces += mesh.dropped_faces
-        if not len(mesh.indices) or not np.isfinite(mesh.positions).all():
-            rejected.append({**ident, "reason": "no usable triangles"})
-            continue
-        outline = mesh.roof_outline()
-        if not outline.intersects(square):
-            excluded.append({**ident, "reason": "outside the study square"})
+        if not outline.intersects(area):
+            excluded.append({**ident, "reason": OUTSIDE})
             continue
         flipped += orient_outward(mesh)
 
@@ -144,7 +166,6 @@ def assemble(meshes: list[dict], footprints: list[dict], origin, half_m: float, 
             flags.append("peak_differs_from_source")
         if depth > BELOW_BASE_M:
             flags.append("vertices_below_base")
-        block = triangulate(extrude(planar[match], height)) if match is not None else None
         buildings.append(
             Building(
                 {
@@ -164,15 +185,17 @@ def assemble(meshes: list[dict], footprints: list[dict], origin, half_m: float, 
                     "lod": row.get("optimal_lo"),
                     "roof_type": row.get("roof_type"),
                     "roof_rmse_m": None if row.get("rmse_lod22") is None else round(row["rmse_lod22"], 2),
-                    "crosses_boundary": not outline.within(square),
+                    "crosses_boundary": not outline.within(area),
                     "depth_below_base_m": round(max(depth, 0.0), 2),
                     "flags": flags,
                 },
                 planar.get(match, outline if match is None else None),
                 mesh,
-                block,
             )
         )
+    linked = [b for b in buildings if b.record["comparison_id"]]
+    for b, block in zip(linked, run(prepare_block, ((b.outline, float(b.mesh.positions[:, 1].max())) for b in linked))):
+        b.block = block
 
     solid = shapely.STRtree([b.outline for b in buildings]) if buildings else None
     for key in keys:
@@ -206,7 +229,7 @@ def assemble(meshes: list[dict], footprints: list[dict], origin, half_m: float, 
                     "lod": None,
                     "roof_type": None,
                     "roof_rmse_m": None,
-                    "crosses_boundary": not shape.within(square),
+                    "crosses_boundary": not shape.within(area),
                     "depth_below_base_m": None,
                     "flags": [] if usable else ["missing_height"],
                 },
