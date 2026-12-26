@@ -6,6 +6,19 @@ Still just a few prompts old, was just curious what it would look like - but if 
 
 https://heathhenley.dev/OpenPVD/
 
+## Rebuild it
+
+Needs Python 3.12+, [uv](https://docs.astral.sh/uv/), Node 22+, GDAL (`sudo apt-get install gdal-bin` or `brew install gdal`), 8 GB of memory and a few GB of disk.
+
+```sh
+make setup    # install packages
+make data     # download the sources (2.3 GB, first time only) and build the map, about half an hour
+make dev      # run it locally
+make deploy   # build and publish to GitHub Pages
+```
+
+Pushing to main doesn't update the site, `make deploy` does.
+
 ## References
 
 - [RIGIS Buildings 3D scene (2022)](https://www.rigis.org/maps/6bd3d1519b8f4f8e9109fc3524c4dec0/about): USGS, Fugro, RIGIS
