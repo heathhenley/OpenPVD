@@ -17,8 +17,10 @@ export interface Tile {
 	extrusion?: Buildings
 	outline_only?: Buildings
 	block?: Buildings
+	/** The same buildings as native_mesh with house walls moved in, fetched when first asked for. */
+	inset?: Buildings
 	outlines?: THREE.Mesh
-	edges: Partial<Record<'mesh' | 'block', THREE.LineSegments>>
+	edges: Partial<Record<'mesh' | 'inset' | 'block', THREE.LineSegments>>
 	facades: THREE.Material
 	/** Lamps and trees, the trees in two levels of detail. */
 	furniture: THREE.Group
@@ -43,6 +45,8 @@ export class Tiles {
 	private readonly failed = new Set<string>()
 	private readonly gltf = new GLTFLoader()
 	private readonly size: number
+	private readonly inset: Set<string>
+	private readonly fetched = new WeakSet<Tile>()
 	private center: [x: number, z: number] = [0, 0]
 	private reach = 0
 	private near = 0
@@ -58,6 +62,7 @@ export class Tiles {
 		private readonly changed: (tile: Tile, shown: boolean) => void,
 	) {
 		this.size = manifest.tiles.size_m
+		this.inset = new Set(manifest.inset?.tiles)
 	}
 
 	key(x: number, z: number) {
@@ -106,6 +111,32 @@ export class Tiles {
 	async need(key: string): Promise<Tile | null> {
 		if (!this.index.has(key)) return null
 		return this.loaded.get(key) ?? this.loading.get(key) ?? this.start(key)
+	}
+
+	/** Fetch a tile's houses with their walls moved in, once. Returns true when they arrive. */
+	async moveWalls(tile: Tile): Promise<boolean> {
+		if (!this.inset.has(tile.key) || this.fetched.has(tile)) return false
+		this.fetched.add(tile)
+		try {
+			const response = await fetch(`${DATA_URL}tiles/${tile.key}/inset.bin`)
+			if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
+			const plain = response.body.pipeThrough(new DecompressionStream('gzip'))
+			const gltf = await this.gltf.parseAsync(await new Response(plain).arrayBuffer(), '')
+			const mesh = gltf.scene.children[0] as Buildings
+			// The tile may have been dropped meanwhile.
+			if (this.gone || this.loaded.get(tile.key) !== tile) {
+				mesh.geometry.dispose()
+				return false
+			}
+			mesh.castShadow = mesh.receiveShadow = true
+			tile.inset = mesh
+			tile.group.add(mesh)
+			return true
+		} catch (e) {
+			this.fetched.delete(tile)
+			console.warn(`Tile ${tile.key} keeps its original walls.`, e)
+			return false
+		}
 	}
 
 	private fill() {

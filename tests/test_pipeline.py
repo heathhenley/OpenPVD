@@ -4,6 +4,7 @@ Fixture coordinates are US survey feet around a study origin at (1000, 2000). Ex
 worked out by hand from the shapes, in feet, and converted here.
 """
 
+import gzip
 import json
 import struct
 from pathlib import Path
@@ -33,6 +34,7 @@ from pipeline.ground import (
 from pipeline.lidar import NONE, find_trees
 from pipeline.records import building_of, describe_lot, field_cards, link_lots
 from pipeline.scene import assemble
+from pipeline.walls import has_eaves, move_walls
 
 FIXTURES = Path(__file__).parent / "fixtures"
 EVERYWHERE = (0.0, 0.0, 9999.0, 9999.0)
@@ -80,6 +82,44 @@ def test_gable_keeps_walls_slopes_and_absolute_base(scene):
     assert gable.record["bounds"] == [[0, 0, -6.1], [9.14, 6.1, 0]]
     rise = np.unique(np.abs(gable.mesh.normals[:, 1]).round(4))
     np.testing.assert_allclose(rise, [0, 0.7071, 1])  # walls, 45 degree roof, floor
+
+
+def test_house_walls_move_in_under_an_unchanged_roof(scene):
+    gable = get(scene, "test-1")
+    moved, _, trim = move_walls(gable.outline, gable.mesh)
+
+    def surface(mesh, rise):
+        """Triangles whose normal points up by rise, also as a planar union."""
+        up = mesh.normals[mesh.indices[:, 0], 1]
+        t = mesh.triangles()[np.abs(up - rise) < 0.01]
+        return shapely.union_all(shapely.polygons(t[:, :, [0, 2]] * [1, -1]), grid_size=0.001), t
+
+    (before, slopes), (after, same) = surface(gable.mesh, 0.7071), surface(moved, 0.7071)
+    assert after.equals(before)
+    np.testing.assert_allclose(np.unique(same.reshape(-1, 3), axis=0), np.unique(slopes.reshape(-1, 3), axis=0))
+    # The trim hangs 0.18 m below the roof and nowhere wider than it.
+    assert trim.positions[:, 1].min() == pytest.approx(10 * FT_US - 0.18, abs=0.001)
+    assert np.ptp(trim.positions[:, 0]) == pytest.approx(30 * FT_US, abs=0.001)
+    # On the ground the house is 0.4 m smaller on every side, and its 45 degree eaves meet the wall 0.4 m higher.
+    feet = moved.positions[moved.positions[:, 1] < 0.01]
+    np.testing.assert_allclose([feet.min(axis=0), feet.max(axis=0)], [[0.4, 0, -5.696], [8.744, 0, -0.4]], atol=0.001)
+    south = moved.positions[(np.abs(moved.positions[:, 2] + 0.4) < 0.001) & (moved.positions[:, 0] > 0.3)]
+    assert south[:, 1].max() == pytest.approx(10 * FT_US + 0.4, abs=0.025)  # tops stop up to 2 cm under the roof
+
+
+def test_walls_stay_where_the_roof_would_hang_in_the_air(scene):
+    gable = get(scene, "test-1")
+    wing = shapely.box(9, 2, 12, 2.7)  # 0.7 m wide, so no wall is left under it
+    assert move_walls(gable.outline.union(wing), gable.mesh) is None
+    assert move_walls(shapely.box(0, 0, 30, 6), gable.mesh) is None  # most of this outline has no roof
+
+
+def test_only_measured_kinds_of_house_get_eaves():
+    house = {"geometry": "native_mesh", "height_m": 9.0, "roof_type": "slanted"}
+    assert has_eaves(house, 120) and has_eaves({**house, "roof_type": "multiple horizontal"}, 120)
+    assert not has_eaves({**house, "roof_type": "horizontal"}, 120)
+    assert not has_eaves({**house, "height_m": 14.0}, 120)
+    assert not has_eaves(house, 60) and not has_eaves(house, 330)
 
 
 def test_courtyard_stays_open(scene):
@@ -419,7 +459,7 @@ BUILT = Path(__file__).parent.parent / "web/public/data/providence"
 
 
 @pytest.mark.skipif(not BUILT.exists(), reason='run "make data" to check the real city')
-def test_built_city_is_consistent():
+def test_built_city_is_consistent(tmp_path):
     manifest = json.loads((BUILT / "manifest.json").read_text())
     index = json.loads((BUILT / "index.json").read_text())
     overview = {extras["id"]: extras for extras, *_ in read_glb(BUILT / "overview.glb")}
@@ -437,6 +477,11 @@ def test_built_city_is_consistent():
         nodes = list(read_glb(folder / "buildings.glb"))
         check_geometry(nodes, slivers=0.002)  # 32-bit positions far from the origin flatten a few
         parts = {extras["id"]: [p[0] for p in extras.get("parts", [])] for extras, *_ in nodes}
+        if key in manifest["inset"]["tiles"]:
+            (tmp_path / "inset.glb").write_bytes(gzip.decompress((folder / "inset.bin").read_bytes()))
+            [inset] = read_glb(tmp_path / "inset.glb")
+            check_geometry([inset], slivers=0.002)
+            assert [p[0] for p in inset[0]["parts"]] == parts["native_mesh"]
         flat = parts.get("outline_only", [])
         solid = parts.get("native_mesh", []) + parts.get("extrusion", [])
         assert sorted(flat + solid) == list(range(len(ids)))
