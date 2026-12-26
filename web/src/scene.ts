@@ -4,7 +4,12 @@ import { LineMaterial } from 'three/addons/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { DATA_URL, type Feature, type GeometryKind, type Manifest } from './data'
+import { DATA_URL, type Feature, type GeometryKind, getJson, type Manifest } from './data'
+import { Materials } from './materials'
+import { Sky, type SkyName } from './sky'
+import { Terrain } from './terrain'
+import { placeLamps, plantTrees, type TreeData } from './street-furniture'
+import { Walker } from './walk'
 
 export const COLORS = {
 	native_mesh: '#5f9a93',
@@ -14,6 +19,9 @@ export const COLORS = {
 } as const
 
 export interface ViewOptions {
+	/** Textured city with a sky, or the plain model for judging geometry. */
+	look: 'real' | 'model'
+	sky: SkyName
 	shape: 'mesh' | 'block'
 	outlines: boolean
 	colorBySource: boolean
@@ -22,6 +30,17 @@ export interface ViewOptions {
 const TAP_TOLERANCE_PX = 6
 const EDGE_ANGLE_DEGREES = 30
 const FOCUS_MIN_RISE = 0.85
+const WALK_SHADOW_M = 170
+const WALK_SHADOW_STEP_M = 25
+const STREET_NAME_REACH_M = 18
+const SLOW_FRAME_MS = 45
+const SLOW_FRAMES = 12
+const LEAST_PIXEL_RATIO = 0.6
+
+interface StreetLevel extends TreeData {
+	lamps: [number, number][]
+	streets: [name: string, line: [number, number][]][]
+}
 
 type BuildingMesh = THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>
 
@@ -37,6 +56,7 @@ function surface(color: string, offset = 0): THREE.MeshStandardMaterial {
 
 export class CityScene {
 	onPick: (id: string | null) => void = () => {}
+	onStreet: (name: string | null) => void = () => {}
 	readonly renderer: THREE.WebGLRenderer
 	readonly camera = new THREE.PerspectiveCamera(38, 1, 5, 6000)
 	readonly controls: OrbitControls
@@ -46,14 +66,26 @@ export class CityScene {
 	private readonly byId = { mesh: new Map<string, BuildingMesh>(), block: new Map<string, BuildingMesh>() }
 	private readonly missing = new Map<string, BuildingMesh>()
 	private readonly plain = surface('#f0ede6')
+	private readonly plainWater = surface('#83a6b6', 1)
 	private readonly selectedMaterial = surface(COLORS.selected)
 	private readonly bySource: Record<GeometryKind, THREE.MeshStandardMaterial> = {
 		native_mesh: surface(COLORS.native_mesh),
 		extrusion: surface(COLORS.extrusion),
 		outline_only: surface(COLORS.outline_only, -3),
 	}
+	readonly sky: Sky
+	readonly walker: Walker
+	private readonly edges: Partial<Record<'mesh' | 'block', THREE.LineSegments>> = {}
+	private readonly realOnly = new THREE.Group()
+	private readonly modelOnly = new THREE.Group()
+	private water?: BuildingMesh
 	private outlines?: LineSegments2
-	private options: ViewOptions = { shape: 'mesh', outlines: false, colorBySource: false }
+	private options?: ViewOptions
+	private last = 0
+	private flowing = false
+	private slow = 0
+	private street: string | null = null
+	private shadowAt = new THREE.Vector3(Infinity, 0, 0)
 	private selected: string | null = null
 	private frame = 0
 	private readonly observer: ResizeObserver
@@ -63,9 +95,12 @@ export class CityScene {
 		private readonly host: HTMLElement,
 		private readonly manifest: Manifest,
 		readonly features: Map<string, Feature>,
+		readonly terrain: Terrain,
+		private readonly streets: StreetLevel['streets'],
+		private readonly lite: boolean,
 	) {
 		this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
-		this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+		this.renderer.setPixelRatio(Math.min(devicePixelRatio, lite ? 1.5 : 2))
 		this.renderer.shadowMap.enabled = true
 		this.renderer.shadowMap.autoUpdate = false
 		this.renderer.domElement.setAttribute('aria-label', 'Interactive 3D model of downtown Providence')
@@ -79,6 +114,8 @@ export class CityScene {
 		this.controls.dampingFactor = 0.12
 		this.controls.addEventListener('change', this.invalidate)
 
+		this.sky = new Sky(this.scene, this.renderer, lite, this.relight)
+		this.walker = new Walker(this.camera, this.renderer.domElement, terrain, this.invalidate)
 		this.addSetting()
 		this.listenForTaps()
 		this.observer = new ResizeObserver(this.resize)
@@ -104,54 +141,81 @@ export class CityScene {
 			})
 			return [...gltf.scene.children]
 		}
-		const [buildings, blocks, context] = await Promise.all(files.map(load))
-		const city = new CityScene(host, manifest, features)
+		// Phones get half-size textures and a coarser ground.
+		const lite = matchMedia('(pointer: coarse)').matches || Math.min(screen.width, screen.height) < 600
+		const [terrain, streetLevel, ...nodes] = await Promise.all([
+			Terrain.load(manifest),
+			getJson<StreetLevel>('street-level.json'),
+			...files.map(load),
+		])
+		const city = new CityScene(host, manifest, features, terrain, streetLevel.streets, lite)
 		try {
-			city.addBuildings('mesh', buildings)
-			city.addBuildings('block', blocks)
-			city.addContext(context)
+			const looks = [...features.values()].flatMap((f) => f.facade ?? [])
+			const { materials, sharpen } = await Materials.load(manifest, looks, city.renderer, lite, city.sky)
+			city.materials = materials
+			city.addGround()
+			city.addBuildings('mesh', nodes[0])
+			city.addBuildings('block', nodes[1])
+			city.addContext(nodes[2])
+			city.realOnly.add(plantTrees(streetLevel, terrain, new Date()), placeLamps(streetLevel.lamps, terrain, materials.lampHead()))
+			// The sharp aerial photo arrives after the first view.
+			sharpen().then(city.invalidate, (e) => console.warn('The sharp aerial photo did not load.', e))
 		} catch (error) {
 			city.dispose()
 			throw error
 		}
-		city.apply(city.options)
 		return city
 	}
 
-	private addSetting() {
-		const sky = '#e4e5e3'
-		this.scene.background = new THREE.Color(sky)
-		this.scene.fog = new THREE.Fog(sky, 1500, 4200)
+	private materials!: Materials
 
-		const [west, north, east, south] = this.manifest.study.ground_local_m
-		const ground = new THREE.Mesh(new THREE.PlaneGeometry(east - west, south - north), surface('#dedad0', 2))
-		ground.rotation.x = -Math.PI / 2
-		ground.position.set((west + east) / 2, 0, (north + south) / 2)
-		ground.receiveShadow = true
-		this.scene.add(ground)
+	private addSetting() {
+		const { sun } = this.sky
+		sun.castShadow = true
+		sun.shadow.mapSize.setScalar(this.lite ? 2048 : 4096)
+		sun.shadow.bias = -0.0003
+		this.scene.add(this.realOnly, this.modelOnly)
 
 		const half = this.manifest.study.side_m / 2
 		const corners = [[-half, -half], [half, -half], [half, half], [-half, half]] as const
+		const points = corners.flatMap(([x, z], i) => {
+			const [toX, toZ] = corners[(i + 1) % 4]
+			return Array.from({ length: 100 }, (_, k) => {
+				const [px, pz] = [x + ((toX - x) * k) / 100, z + ((toZ - z) * k) / 100]
+				return new THREE.Vector3(px, this.terrain.ground(px, pz) + 0.5, pz)
+			})
+		})
 		const boundary = new THREE.LineLoop(
-			new THREE.BufferGeometry().setFromPoints(corners.map(([x, z]) => new THREE.Vector3(x, 0.25, z))),
+			new THREE.BufferGeometry().setFromPoints(points),
 			new THREE.LineBasicMaterial({ color: '#a59b86' }),
 		)
-		this.scene.add(boundary)
+		this.modelOnly.add(boundary)
+	}
 
-		this.scene.add(new THREE.HemisphereLight('#f7f9ff', '#b8b1a4', 1.75))
-		const sun = new THREE.DirectionalLight('#fff6e8', 1.9)
-		sun.position.set(820, 700, 230)
-		sun.castShadow = true
-		sun.shadow.mapSize.set(4096, 4096)
-		sun.shadow.bias = -0.0004
-		sun.shadow.normalBias = 0.6
-		const reach = Math.max(-west, -north, east, south) * 1.25
-		Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 10, far: 2600 })
-		this.scene.add(sun)
+	private addGround() {
+		const ground = new THREE.Mesh(this.terrain.geometry(this.lite ? 2 : 1), this.materials.ground)
+		ground.receiveShadow = true
+		// After the buildings, so ground hidden behind them costs nothing.
+		ground.renderOrder = 1
+		this.scene.add(ground)
+		// Beyond the data a plain surface fades into the haze, so the model does not float.
+		const beyond = new THREE.Mesh(new THREE.CircleGeometry(6000, 48), surface('#a9aea9', 4))
+		beyond.rotation.x = -Math.PI / 2
+		beyond.position.y = -1.5
+		this.realOnly.add(beyond)
+	}
+
+	/** Point the sun and choose how much ground its shadows cover. */
+	private readonly relight = () => {
+		const walking = this.walker?.active
+		const [west, north, east, south] = this.manifest.study.ground_local_m
+		const center = walking ? this.camera.position.clone() : new THREE.Vector3((west + east) / 2, 0, (north + south) / 2)
+		this.shadowAt.copy(center)
+		this.sky.aim(center, walking ? WALK_SHADOW_M : Math.max(east - west, south - north) * 0.68)
+		this.invalidate()
 	}
 
 	private addBuildings(shape: 'mesh' | 'block', nodes: THREE.Object3D[]) {
-		const points: Float32Array[] = []
 		for (const node of nodes) {
 			const mesh = node as BuildingMesh
 			const id = mesh.userData.id as string
@@ -159,9 +223,16 @@ export class CityScene {
 			mesh.castShadow = mesh.receiveShadow = true
 			this.byId[shape].set(id, mesh)
 			this.shapes[shape].add(mesh)
-			const edges = new THREE.EdgesGeometry(mesh.geometry, EDGE_ANGLE_DEGREES)
-			points.push(edges.getAttribute('position').array as Float32Array)
 		}
+		this.scene.add(this.shapes[shape])
+	}
+
+	/** Thin lines that make the plain model readable, built when it is first shown. */
+	private addEdges(shape: 'mesh' | 'block') {
+		const points = [...this.byId[shape].values()].map((mesh) => {
+			const edges = new THREE.EdgesGeometry(mesh.geometry, EDGE_ANGLE_DEGREES)
+			return edges.getAttribute('position').array as Float32Array
+		})
 		const merged = new Float32Array(points.reduce((n, p) => n + p.length, 0))
 		let offset = 0
 		for (const p of points) {
@@ -174,7 +245,7 @@ export class CityScene {
 		)
 		edges.raycast = () => {}
 		this.shapes[shape].add(edges)
-		this.scene.add(this.shapes[shape])
+		return edges
 	}
 
 	private addContext(nodes: THREE.Object3D[]) {
@@ -199,9 +270,12 @@ export class CityScene {
 				continue
 			}
 			mesh.receiveShadow = true
-			if (id === 'water') mesh.material = surface('#83a6b6', 1)
-			else if (id === 'roads') mesh.material = surface('#c4bfb2', -1)
-			else {
+			if (id === 'water') this.water = mesh
+			else if (id === 'banks') mesh.material = this.materials.banks
+			else if (id === 'decks') {
+				mesh.material = this.materials.deck
+				mesh.castShadow = true
+			} else {
 				mesh.material = this.bySource.outline_only
 				this.missing.set(id, mesh)
 			}
@@ -210,11 +284,22 @@ export class CityScene {
 	}
 
 	apply(options: ViewOptions) {
+		const real = options.look === 'real'
+		const before = this.options
 		this.options = options
-		this.shapes.mesh.visible = options.shape === 'mesh'
-		this.shapes.block.visible = options.shape === 'block'
-		if (this.outlines) this.outlines.visible = options.outlines
+		const shape = real ? 'mesh' : options.shape
+		this.shapes.mesh.visible = shape === 'mesh'
+		this.shapes.block.visible = shape === 'block'
+		if (!real) this.edges[shape] ??= this.addEdges(shape)
+		for (const edges of Object.values(this.edges)) edges.visible = !real
+		this.realOnly.visible = real
+		this.modelOnly.visible = !real
+		this.materials.setPlain(!real)
+		if (this.water) this.water.material = real ? this.materials.water : this.plainWater
+		if (this.outlines) this.outlines.visible = !real && options.outlines
 		this.paint()
+		const sky = real ? options.sky : null
+		if (!before || sky !== (before.look === 'real' ? before.sky : null)) this.sky.set(sky)
 		this.renderer.shadowMap.needsUpdate = true
 		this.invalidate()
 	}
@@ -226,16 +311,77 @@ export class CityScene {
 	}
 
 	private paint() {
+		const { look, colorBySource } = this.options ?? {}
 		for (const shape of ['mesh', 'block'] as const) {
 			for (const [id, mesh] of this.byId[shape]) {
-				if (id === this.selected) mesh.material = this.selectedMaterial
-				else if (!this.options.colorBySource) mesh.material = this.plain
-				else mesh.material = this.bySource[shape === 'block' ? 'extrusion' : this.features.get(id)!.geometry]
+				const feature = this.features.get(id)!
+				if (look === 'real' && shape === 'mesh') mesh.material = this.materials.facade(feature.facade!, id === this.selected)
+				else if (id === this.selected) mesh.material = this.selectedMaterial
+				else if (!colorBySource) mesh.material = this.plain
+				else mesh.material = this.bySource[shape === 'block' ? 'extrusion' : feature.geometry]
 			}
 		}
 		for (const [id, mesh] of this.missing) {
 			mesh.material = id === this.selected ? this.selectedMaterial : this.bySource.outline_only
 		}
+	}
+
+	/** Stand on the street: beside a building when one is given, otherwise at the usual starting corner. */
+	walk(id: string | null) {
+		let [x, z] = this.manifest.walk.start
+		let [lookX, lookZ] = this.manifest.walk.look_at
+		if (id) {
+			const [low, high] = this.features.get(id)!.bounds
+			;[lookX, lookZ] = [(low[0] + high[0]) / 2, (low[2] + high[2]) / 2]
+			// Far enough back to see the front, on the nearest named street.
+			const { point } = this.nearestStreet(lookX, lookZ, true)
+			;[x, z] = point
+		}
+		this.controls.enabled = false
+		this.setLens(true)
+		this.walker.enter(x, z, lookX, lookZ)
+		this.relight()
+		this.nameStreet()
+	}
+
+	private stopWalking() {
+		if (!this.walker.active) return
+		this.walker.leave()
+		this.controls.enabled = true
+		this.setLens(false)
+		this.relight()
+	}
+
+	private setLens(walking: boolean) {
+		const { camera } = this
+		// Tall screens need a wider lens to show both sides of a street.
+		camera.fov = walking ? (camera.aspect < 1 ? 74 : 58) : 38
+		camera.near = walking ? 0.25 : 5
+		camera.updateProjectionMatrix()
+	}
+
+	private nearestStreet(x: number, z: number, open = false) {
+		let best = { name: null as string | null, distance: Infinity, point: [x, z] as [number, number] }
+		for (const [name, line] of this.streets) {
+			for (let i = 1; i < line.length; i++) {
+				const [[ax, az], [bx, bz]] = [line[i - 1], line[i]]
+				const [dx, dz] = [bx - ax, bz - az]
+				const t = THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1), 0, 1)
+				const point: [number, number] = [ax + dx * t, az + dz * t]
+				const distance = Math.hypot(x - point[0], z - point[1])
+				if (distance < best.distance && !(open && this.terrain.isBlocked(...point))) best = { name, distance, point }
+			}
+		}
+		return best
+	}
+
+	private nameStreet() {
+		const { x, z } = this.camera.position
+		const { name, distance } = this.nearestStreet(x, z)
+		const next = distance < STREET_NAME_REACH_M ? name : null
+		if (next === this.street) return
+		this.street = next
+		this.onStreet(next)
 	}
 
 	home() {
@@ -248,6 +394,7 @@ export class CityScene {
 
 	/** Move closer to one building from the current side, high enough to see over its neighbors. */
 	focus(id: string) {
+		this.stopWalking()
 		const [low, high] = this.features.get(id)!.bounds.map((v) => new THREE.Vector3(...v))
 		const radius = Math.max(low.distanceTo(high) / 2, 25)
 		const direction = this.camera.position.clone().sub(this.controls.target).normalize()
@@ -265,6 +412,7 @@ export class CityScene {
 	}
 
 	private place(position: THREE.Vector3, target: THREE.Vector3) {
+		this.stopWalking()
 		// Updating without damping spends any momentum left from a drag, which would shift the new pose.
 		this.controls.enableDamping = false
 		this.controls.update()
@@ -306,7 +454,8 @@ export class CityScene {
 		)
 		const ray = new THREE.Raycaster()
 		ray.setFromCamera(pointer, this.camera)
-		const targets = [...this.byId[this.options.shape].values(), ...this.missing.values()]
+		const shape = this.options?.look === 'model' ? this.options.shape : 'mesh'
+		const targets = [...this.byId[shape].values(), ...this.missing.values()]
 		return (ray.intersectObjects(targets, false)[0]?.object.userData.id as string | undefined) ?? null
 	}
 
@@ -314,17 +463,45 @@ export class CityScene {
 		const { clientWidth: width, clientHeight: height } = this.host
 		if (!width || !height) return
 		this.camera.aspect = width / height
-		this.camera.updateProjectionMatrix()
+		this.setLens(this.walker.active)
 		this.renderer.setSize(width, height)
+		this.draw(0)
+	}
+
+	private draw(dt: number) {
+		if (this.walker.active) {
+			this.walker.update(dt)
+			this.nameStreet()
+			const { x, z } = this.camera.position
+			if (Math.hypot(x - this.shadowAt.x, z - this.shadowAt.z) > WALK_SHADOW_STEP_M) this.relight()
+		} else this.controls.update()
+		const { x, z } = this.camera.position
+		this.materials?.tick(dt)
+		this.sky.update(this.camera, dt, this.terrain.ground(x, z))
 		this.renderer.render(this.scene, this.camera)
 	}
 
-	/** Draw one frame. Damping keeps asking for more until the camera settles. */
+	/** Trade sharpness for smoothness when a run of frames takes too long. */
+	private keepPace(flowing: boolean, elapsed: number) {
+		// The first frame after a pause measures the pause.
+		this.slow = flowing && this.flowing && elapsed > SLOW_FRAME_MS ? this.slow + 1 : 0
+		this.flowing = flowing
+		const ratio = this.renderer.getPixelRatio()
+		if (this.slow < SLOW_FRAMES || ratio <= LEAST_PIXEL_RATIO) return
+		this.slow = 0
+		this.renderer.setPixelRatio(Math.max(LEAST_PIXEL_RATIO, ratio * 0.75))
+	}
+
+	/** Draw one frame, and more while something moves: damping, a walker, or rain around one. */
 	private readonly invalidate = () => {
-		this.frame ||= requestAnimationFrame(() => {
+		this.frame ||= requestAnimationFrame((now) => {
 			this.frame = 0
-			this.controls.update()
-			this.renderer.render(this.scene, this.camera)
+			const elapsed = now - this.last
+			this.last = now
+			this.draw(Math.min(elapsed / 1000, 0.1))
+			const flowing = this.walker.moving || (this.walker.active && this.sky.falling)
+			this.keepPace(flowing, elapsed)
+			if (flowing) this.invalidate()
 		})
 	}
 
@@ -333,6 +510,8 @@ export class CityScene {
 		this.events.abort()
 		this.observer.disconnect()
 		this.controls.dispose()
+		this.walker.dispose()
+		this.sky.dispose()
 		this.renderer.dispose()
 		this.renderer.domElement.remove()
 	}

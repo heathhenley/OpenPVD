@@ -2,18 +2,19 @@
  "machine": "Intel(R) Xeon(R) Processor @ 2.60GHz, 4 threads, linux",
  "browser": "Chrome 159.0.8154.112",
  "first_usable_frame_ms": {
-  "first": 733,
-  "warm_reload": 593
+  "first": 5094,
+  "warm_reload": 11464
  },
  "orbit_1440x900": {
   "gpu": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
-  "median_fps": 2,
-  "p95_frame_ms": 524,
-  "draw_calls": 184,
-  "triangles": 90836
+  "median_fps": 0,
+  "p95_frame_ms": 11235,
+  "draw_calls": 166,
+  "triangles": 1615982
  },
  "transfer_mb": {
-  "raw": 8.5,
-  "gzip": 2.57
+  "raw": 20.32,
+  "sharp_aerial_photo_loaded_later": 11.91,
+  "gzip": 11.26
  }
 }

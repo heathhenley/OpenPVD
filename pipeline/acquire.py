@@ -182,3 +182,27 @@ def arcgis_layer(source: dict, bounds, wkid: int) -> tuple[list[dict], dict]:
     }
     write_json(note, meta)
     return features, meta
+
+
+# Rasters and open-data tables
+
+
+def fetch_cached(name: str, url: str, params: dict, kind: str) -> tuple[Path, dict]:
+    """Download one response into the cache, reusing it only for an identical request."""
+    path = RAW / name
+    note = path.with_name(path.name + ".meta.json")
+    request = {"url": url, "params": params}
+    if path.exists() and note.exists():
+        meta = json.loads(note.read_text())
+        if meta["request"] == request:
+            return path, meta
+    with urllib.request.urlopen(f"{url}?{urllib.parse.urlencode(params)}", timeout=180) as response:
+        content, body = response.headers.get("content-type", ""), response.read()
+    # ArcGIS reports failures as JSON or HTML with a successful status.
+    if kind not in content:
+        raise RuntimeError(f"{name}: expected {kind}, received {content}: {body[:200]!r}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    meta = {"request": request, "acquired": now(), "sha256": sha256(path)}
+    write_json(note, meta)
+    return path, meta

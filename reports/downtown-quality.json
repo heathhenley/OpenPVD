@@ -1,5 +1,5 @@
 {
- "build_id": "c3919a745314",
+ "build_id": "1ecb3d81be87",
  "displayed": 242,
  "sources": {
   "meshes": {
@@ -283,14 +283,24 @@
    "read": 1,
    "used": 1
   },
-  "ridot_roads": {
-   "read": 1112,
-   "used": 568
+  "e911_roads": {
+   "read": 817,
+   "used": 494
+  },
+  "pvd_trees": {
+   "read": 1578,
+   "used": 1528,
+   "dropped": 50
   }
+ },
+ "facades": {
+  "reviewed": 11,
+  "aerial": 162,
+  "size": 63
  },
  "unresolved": [
   "The city footprint and road services at webgis.providenceri.gov timed out, so city names, heights and demolition codes were not compared.",
   "Footprints can merge adjoining buildings into one feature, so a selection may cover several addresses.",
-  "Ground is flat. Each building is shifted down by its own base elevation."
+  "Street widths, markings, lamps, windows, storefronts and most wall materials are illustrative."
  ]
 }

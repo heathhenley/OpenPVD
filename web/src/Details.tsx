@@ -7,6 +7,19 @@ const GEOMETRY = {
 	outline_only: 'Footprint only',
 } as const
 
+const WALL_BASIS = {
+	reviewed: 'checked against',
+	aerial: 'estimated from the wall color in the aerial photo',
+	size: 'a guess from the building’s size',
+} as const
+
+function walls({ facade }: Feature): string {
+	if (!facade) return 'Unknown'
+	const name = facade.material[0].toUpperCase() + facade.material.slice(1)
+	const source = facade.source ? ` ${facade.source[0].toLowerCase()}${facade.source.slice(1)}` : ''
+	return `${name}, ${WALL_BASIS[facade.basis]}${source}`
+}
+
 const FEET_PER_METER = 3937 / 1200
 
 function height(meters: number | null): string {
@@ -70,6 +83,8 @@ export function Details(props: { feature: Feature; manifest: Manifest; onClose: 
 					<dd>{GEOMETRY[f.geometry]}</dd>
 					<dt>Roof type</dt>
 					<dd>{f.roof_type ?? 'Unknown'}</dd>
+					<dt>Walls</dt>
+					<dd>{walls(f)}. Windows are illustrative.</dd>
 					<dt>Footprint match</dt>
 					<dd>{f.match ? `${Math.round(f.match.score * 100)}% overlap` : 'No mesh to match'}</dd>
 					<dt>Surveyed</dt>

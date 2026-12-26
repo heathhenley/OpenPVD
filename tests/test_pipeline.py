@@ -11,11 +11,14 @@ from pathlib import Path
 import numpy as np
 import pyproj
 import pytest
+import shapely
 
 from pipeline.acquire import extract_layers, load_config, read_layer, study_square
 from pipeline.build import mesh_node
-from pipeline.geometry import FT_US, to_local
+from pipeline.facades import BLANK, ROOF, WALL, facade_for, texture_coordinates
+from pipeline.geometry import FT_US, extrude, to_local, triangulate
 from pipeline.glb import write_glb
+from pipeline.ground import Grid, bridge_decks, raise_banks, skirt, street_grids, walkable
 from pipeline.scene import assemble
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -129,6 +132,87 @@ def test_every_record_is_accounted_for(scene):
     assert "covered by buildings" in reasons[32]
 
 
+RIVER_SCENE = (-60.0, -60.0, 60.0, 60.0)  # west, north, east, south
+
+
+@pytest.fixture
+def river():
+    """Street level is 5 m. A 20 m river at 0 m runs north to south, and a 10 m street crosses it."""
+    x = np.arange(-60, 61, 2.0)
+    terrain = Grid(-60, -60, 2.0, np.tile(np.where(np.abs(x) <= 10, 0.0, 5.0), (61, 1)))
+    street = {"name": "Main St", "width": 10.0, "footway": False, "two_way": True}
+    street["line"] = shapely.LineString([(-60, 0), (60, 0)])
+    return terrain, shapely.box(-10, -60, 10, 60), street
+
+
+def test_bridge_carries_walkers_over_the_river(river):
+    terrain, water, street = river
+    assert raise_banks(terrain, water) == pytest.approx(0)
+    np.testing.assert_allclose(terrain.values, 5)  # banks now reach over the water, with no slope
+    decks = bridge_decks([street], water, terrain)
+    building = shapely.box(20, 10, 30, 20)  # local (X, -Z), so it stands north of the street
+    walk, blocked = walkable(terrain, decks, building, water)
+    at = lambda x, z: blocked[round(z + 60), round(x + 60)]  # noqa: E731
+    assert len(decks) == 1
+    assert walk.sample(0, 0) == pytest.approx(5)
+    assert not at(0, 0) and not at(0, 7)  # roadway and bridge sidewalk
+    assert at(0, 9) and at(0, -30)  # open water beside the bridge
+    assert at(25, -15) and not at(25, 15)
+
+
+def test_street_grids_measure_curbs_and_crossings(river):
+    street = river[2]
+    side = {**street, "name": "Side St", "width": 8.0, "line": shapely.LineString([(30, -60), (30, 60)])}
+    curb, marks = street_grids([street, {**side, "two_way": False}], RIVER_SCENE)
+    at = lambda grid, x, z: grid[int((z + 60) / 0.5), int((x + 60) / 0.5)] / 255  # noqa: E731
+    assert at(curb, -30, 0) * 16 - 8 == pytest.approx(-5 + 0.25, abs=0.05)  # cell centers sit 0.25 m off
+    assert at(curb, -30, 7) * 16 - 8 == pytest.approx(2.25, abs=0.05)
+    assert at(marks[..., 0], -30, 3) * 16 - 8 == pytest.approx(-at(marks[..., 0], -30, -3.5) * 16 + 8, abs=0.1)
+    assert at(marks[..., 1], 20, 0) * 8 == pytest.approx(5.75, abs=0.05)  # Side St's curb is at x = 26
+    assert at(marks[..., 1], -30, 0) == 1
+    assert (at(marks[..., 2], -30, 0), at(marks[..., 2], 30, -40)) == (1, 0)
+
+
+def test_windows_fill_walls_with_whole_bays_and_stories():
+    # 13.5 x 27 m plan and 11.1 m tall, standing at 50 m: 5 and 10 bays of 2.7 m, 3 stories of 3.7 m.
+    mesh = triangulate(extrude(shapely.box(0, 0, 13.5, 27), 11.1))
+    mesh.positions[:, 1] += 50
+    uv, info = texture_coordinates(mesh, 11.1, 50.0, (0.0, 0.0), (0, -27, 27, 27))
+    walls = info[:, 1] == WALL
+    for face in np.unique(mesh.face[walls]):
+        spans = np.ptp(uv[mesh.face == face], axis=0)
+        assert spans[0] in (pytest.approx(5), pytest.approx(10))
+        assert spans[1] == pytest.approx(3)
+    np.testing.assert_allclose(info[walls, 0], 3)
+    roof = (mesh.normals[:, 1] > 0.9) & (info[:, 1] == ROOF)
+    corner = roof & (mesh.positions[:, 0] > 13) & (mesh.positions[:, 2] < -26)
+    np.testing.assert_allclose(uv[corner], [[0.5, 0]], atol=1e-9)  # northeast corner of the plan
+    # Leaning 0.1 m east per meter of height moves the same corner 1.11 m across a 27 m wide photo.
+    leaning, _ = texture_coordinates(mesh, 11.1, 50.0, (0.1, 0.0), (0, -27, 27, 27))
+    np.testing.assert_allclose(leaning[corner], [[0.5 + 1.11 / 27, 0]], atol=1e-9)
+
+
+def test_skirt_reaches_the_ground_only_where_it_falls_away():
+    slope = Grid(-60, -60, 2.0, np.tile(np.linspace(0, 12, 61), (61, 1)))  # rises 0.1 m per meter east
+    wall = triangulate(skirt(shapely.box(0, 0, 10, 10), 6.5, slope))
+    assert wall.positions[:, 1].min() == pytest.approx(6 - 0.3)
+    assert wall.positions[:, 1].max() == pytest.approx(6.5)
+    assert wall.normals[wall.positions[:, 0] < 0.01][:, 0].min() == pytest.approx(-1)  # west wall faces west
+    assert not np.any(wall.normals[:, 0] > 0.9)  # the uphill side needs none
+    _, info = texture_coordinates(wall, 10, 6.5, (0, 0), RIVER_SCENE)
+    assert (info[:, 1] == BLANK).all()
+
+
+def test_wall_material_says_where_it_came_from():
+    record = {"id": "test-1", "height_m": 30.0}
+    review = {"material": "stone", "tone": "0", "color": "#cccccc", "shops": "no", "source": "Photo"}
+    assert facade_for(record, 900, (150, 80, 60), {"test-1": review})["basis"] == "reviewed"
+    red = facade_for(record, 900, (150, 80, 60), {})
+    assert (red["material"], red["basis"], red["color"]) == ("brick", "aerial", "#96503c")
+    assert facade_for(record, 900, (190, 185, 175), {})["material"] in ("stone", "stucco")
+    assert facade_for(record, 900, None, {})["basis"] == "size"
+
+
 def read_glb(path):
     data = path.read_bytes()
     size = struct.unpack_from("<I", data, 12)[0]
@@ -175,8 +259,11 @@ def test_built_downtown_scene_is_consistent():
     blocks = list(read_glb(BUILT / "blocks.glb"))
     context = list(read_glb(BUILT / "context.glb"))
     check_geometry(solid + blocks + context)
-    flat = {n[0] for n in context} - {"water", "roads", "outlines"}
+    flat = {n[0] for n in context} - {"water", "banks", "decks", "outlines"}
     assert {n[0] for n in solid} | flat == set(features)
     assert not {n[0] for n in solid} & flat
     assert {n[0] for n in blocks} <= set(features)
     assert flat == {i for i, f in features.items() if f["height_m"] is None}
+    grid = json.loads((BUILT / "manifest.json").read_text())["terrain"]
+    assert (BUILT / "heights.bin").stat().st_size == grid["rows"] * grid["columns"] * 2 * 2
+    assert {i for i, f in features.items() if "facade" in f} == {n[0] for n in solid}

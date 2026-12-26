@@ -10,7 +10,7 @@ TRIANGLES, LINES = 4, 1
 
 
 def write_glb(path: Path, nodes: list[dict]) -> int:
-    """Each node has id, positions, indices and optional normals and mode. Returns the byte size."""
+    """Each node has id, positions, indices and optional normals, uvs and mode. Returns the byte size."""
     views, accessors, meshes, chunks, offset = [], [], [], [], 0
 
     def add(array: np.ndarray, target: int, kind: str, bounds: bool = False) -> int:
@@ -36,6 +36,8 @@ def write_glb(path: Path, nodes: list[dict]) -> int:
         attributes = {"POSITION": add(positions, 34962, "VEC3", bounds=True)}
         if node.get("normals") is not None:
             attributes["NORMAL"] = add(node["normals"].astype("<f4"), 34962, "VEC3")
+        for i, uv in enumerate(node.get("uvs", [])):
+            attributes[f"TEXCOORD_{i}"] = add(uv.astype("<f4"), 34962, "VEC2")
         index_type = np.uint16 if len(positions) < 65535 else np.uint32
         indices = add(node["indices"].reshape(-1).astype(index_type), 34963, "SCALAR")
         meshes.append(

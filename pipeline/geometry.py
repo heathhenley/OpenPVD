@@ -76,6 +76,7 @@ class Mesh:
     positions: np.ndarray  # V x 3, meters, float64
     normals: np.ndarray  # V x 3
     indices: np.ndarray  # T x 3
+    face: np.ndarray  # V, source face of each vertex
     dropped_faces: int = 0  # faces without area
     area_error: float = 0.0  # largest per-face difference between triangles and polygon, m2
 
@@ -98,7 +99,7 @@ class Mesh:
 
 def triangulate(faces: list[Rings]) -> Mesh:
     """Triangulate each face in its own plane. Vertices are per face, which keeps shading flat."""
-    positions, normals, indices = [], [], []
+    positions, normals, indices, face = [], [], [], []
     start, dropped, area_error = 0, 0, 0.0
     for rings in faces:
         rings = [r for r in map(open_ring, rings) if len(r) >= 3]
@@ -127,10 +128,20 @@ def triangulate(faces: list[Rings]) -> Mesh:
         positions.append(points)
         normals.append(np.tile(normal, (len(points), 1)))
         indices.append(tris + start)
+        face.append(np.full(len(points), len(face)))
         start += len(points)
     if not positions:
-        return Mesh(np.empty((0, 3)), np.empty((0, 3)), np.empty((0, 3), int), dropped)
-    return Mesh(np.concatenate(positions), np.concatenate(normals), np.concatenate(indices), dropped, area_error)
+        return Mesh(np.empty((0, 3)), np.empty((0, 3)), np.empty((0, 3), int), np.empty(0, int), dropped)
+    arrays = (np.concatenate(a) for a in (positions, normals, indices, face))
+    return Mesh(*arrays, dropped, area_error)
+
+
+def merge(a: Mesh, b: Mesh) -> Mesh:
+    """Both meshes as one. b's faces keep separate numbers from a's."""
+    if not len(b.indices):
+        return a
+    join = lambda name, shift=0: np.concatenate([getattr(a, name), getattr(b, name) + shift])  # noqa: E731
+    return Mesh(join("positions"), join("normals"), join("indices", len(a.positions)), join("face", a.face.max() + 1))
 
 
 def orient_outward(mesh: Mesh) -> bool:

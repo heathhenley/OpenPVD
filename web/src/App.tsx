@@ -2,8 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { type Feature, loadData, type Manifest } from './data'
 import { Details } from './Details'
 import { CityScene, COLORS, type ViewOptions } from './scene'
+import { SKIES, type SkyName } from './sky'
+import { Stick } from './Stick'
 
 const FRAGMENT = 'b'
+const INITIAL: ViewOptions = { look: 'real', sky: 'live', shape: 'mesh', outlines: false, colorBySource: false }
 
 function idFromUrl(): string | null {
 	return new URLSearchParams(location.hash.slice(1)).get(FRAGMENT)
@@ -23,7 +26,10 @@ export function App() {
 	const [error, setError] = useState<string | null>(null)
 	const [notice, setNotice] = useState<string | null>(null)
 	const [selected, setSelected] = useState<Feature | null>(null)
-	const [options, setOptions] = useState<ViewOptions>({ shape: 'mesh', outlines: false, colorBySource: false })
+	const [options, setOptions] = useState<ViewOptions>(INITIAL)
+	const [walking, setWalking] = useState(false)
+	const [street, setStreet] = useState<string | null>(null)
+	const [conditions, setConditions] = useState('')
 
 	const select = useCallback((feature: Feature | null) => {
 		city.current?.select(feature?.id ?? null)
@@ -44,13 +50,19 @@ export function App() {
 			city.current = scene
 			// Read by the smoke test, which measures frames and checks fixed camera poses.
 			Object.assign(window, { openpvd: scene })
+			scene.onStreet = setStreet
+			scene.sky.onStatus = setConditions
+			scene.apply(INITIAL)
 			scene.onPick = (id) => select(id ? loaded.features.get(id)! : null)
 			restore = () => {
 				const id = idFromUrl()
 				if (!id) return
 				const feature = loaded.features.get(id)
 				select(feature ?? null)
-				if (feature) scene.focus(feature.id)
+				if (feature) {
+					scene.focus(feature.id)
+					setWalking(false)
+				}
 				else setNotice(`This link points to “${id}”, which is not in the current data. Pick another building to continue.`)
 			}
 			restore()
@@ -83,9 +95,20 @@ export function App() {
 		city.current?.apply(next)
 	}
 
+	const walk = (on: boolean) => {
+		if (on) {
+			if (options.look === 'model') change({ look: 'real' })
+			city.current?.walk(selected?.id ?? null)
+			// On phones the details would cover the street.
+			if (selected) select(null)
+		} else city.current?.home()
+		setWalking(on)
+	}
+
 	const { manifest } = data ?? {}
 	const counts = manifest?.counts
 	const blocks = options.shape === 'block'
+	const model = options.look === 'model'
 	return (
 		<main>
 			<div ref={host} className="view" />
@@ -102,39 +125,66 @@ export function App() {
 				)}
 			</header>
 
-			{ready && counts && (
+			{ready && counts && walking && (
+				<section className="card walking" aria-label="Walking">
+					<p className="street">{street ?? 'Off the street'}</p>
+					<p className="hint keys">WASD or arrows to walk, Shift to run, drag to look. Click a building for details.</p>
+					<p className="hint touch">Use the stick to walk and drag to look. Tap a building for details.</p>
+					<SkyPicker sky={options.sky} conditions={conditions} onChange={(sky) => change({ sky })} />
+					<button type="button" onClick={() => walk(false)}>Back to the overview</button>
+				</section>
+			)}
+			{ready && walking && <Stick onMove={(forward, right) => city.current?.walker.steer(forward, right)} />}
+
+			{ready && counts && !walking && (
 				<section className="card controls" aria-label="View controls">
-					<div className="segments" role="group" aria-label="Building shape">
-						<button type="button" aria-pressed={options.shape === 'mesh'} onClick={() => change({ shape: 'mesh' })}>
-							LiDAR roofs
+					<button type="button" className="primary" onClick={() => walk(true)}>
+						{selected && selected.geometry !== 'outline_only' ? 'Walk to this building' : 'Walk around'}
+					</button>
+					<div className="segments" role="group" aria-label="Look">
+						<button type="button" aria-pressed={!model} onClick={() => change({ look: 'real' })}>
+							Realistic
 						</button>
-						<button type="button" aria-pressed={options.shape === 'block'} onClick={() => change({ shape: 'block' })}>
-							Simple blocks
+						<button type="button" aria-pressed={model} onClick={() => change({ look: 'model' })}>
+							Plain model
 						</button>
 					</div>
-					{options.shape === 'block' && (
-						<p className="hint">
-							{counts.comparable} buildings compared: each footprint raised to its roof peak.
-						</p>
-					)}
-					<label>
-						<input type="checkbox" checked={options.outlines} onChange={(e) => change({ outlines: e.target.checked })} />
-						Footprint outlines
-					</label>
-					<label>
-						<input
-							type="checkbox"
-							checked={options.colorBySource}
-							onChange={(e) => change({ colorBySource: e.target.checked })}
-						/>
-						Color by source
-					</label>
-					{options.colorBySource && (
-						<ul className="key">
-							<li><i style={{ background: COLORS.native_mesh }} />3D source mesh <b>{blocks ? 0 : counts.native_mesh}</b></li>
-							<li><i style={{ background: COLORS.extrusion }} />Extruded footprint <b>{blocks ? counts.comparable : counts.extrusion}</b></li>
-							<li><i style={{ background: COLORS.outline_only }} />Height missing <b>{counts.outline_only}</b></li>
-						</ul>
+					{!model && <SkyPicker sky={options.sky} conditions={conditions} onChange={(sky) => change({ sky })} />}
+					{model && (
+						<>
+							<div className="segments" role="group" aria-label="Building shape">
+								<button type="button" aria-pressed={!blocks} onClick={() => change({ shape: 'mesh' })}>
+									LiDAR roofs
+								</button>
+								<button type="button" aria-pressed={blocks} onClick={() => change({ shape: 'block' })}>
+									Simple blocks
+								</button>
+							</div>
+							{blocks && (
+								<p className="hint">
+									{counts.comparable} buildings compared: each footprint raised to its roof peak.
+								</p>
+							)}
+							<label>
+								<input type="checkbox" checked={options.outlines} onChange={(e) => change({ outlines: e.target.checked })} />
+								Footprint outlines
+							</label>
+							<label>
+								<input
+									type="checkbox"
+									checked={options.colorBySource}
+									onChange={(e) => change({ colorBySource: e.target.checked })}
+								/>
+								Color by source
+							</label>
+							{options.colorBySource && (
+								<ul className="key">
+									<li><i style={{ background: COLORS.native_mesh }} />3D source mesh <b>{blocks ? 0 : counts.native_mesh}</b></li>
+									<li><i style={{ background: COLORS.extrusion }} />Extruded footprint <b>{blocks ? counts.comparable : counts.extrusion}</b></li>
+									<li><i style={{ background: COLORS.outline_only }} />Height missing <b>{counts.outline_only}</b></li>
+								</ul>
+							)}
+						</>
 					)}
 					<button type="button" className="reset" onClick={() => city.current?.home()}>
 						Reset view
@@ -147,7 +197,10 @@ export function App() {
 					feature={selected}
 					manifest={manifest}
 					onClose={() => select(null)}
-					onZoom={() => city.current?.focus(selected.id)}
+					onZoom={() => {
+						city.current?.focus(selected.id)
+						setWalking(false)
+					}}
 				/>
 			)}
 
@@ -182,7 +235,7 @@ export function App() {
 
 			{manifest && (
 				<details className="credits">
-					<summary>Data: USGS, Fugro, RIGIS · 2022 LiDAR</summary>
+					<summary>Data: USGS, Fugro, RIGIS, URI, City of Providence</summary>
 					<ul>
 						{manifest.sources.map((s) => (
 							<li key={s.id}>
@@ -191,9 +244,33 @@ export function App() {
 							</li>
 						))}
 					</ul>
-					<p>Shadows and street widths are illustrative. The ground is flat: each building sits on its own base. Build {manifest.build_id}.</p>
+					<p>
+						Building shapes, ground heights, roofs and tree positions come from surveys. Windows, storefronts, tree
+						shapes and street widths are invented, and most wall materials are estimated from the aerial photo.
+						Weather comes from the National Weather Service at T. F. Green Airport, or Open-Meteo. Build {manifest.build_id}.
+					</p>
+					<p>
+						Wall textures, sky and weather code adapted from{' '}
+						<a href="https://github.com/burhanazeem/open-cambridge" target="_blank" rel="noreferrer">Open Cambridge</a> (MIT).
+					</p>
 				</details>
 			)}
 		</main>
+	)
+}
+
+function SkyPicker(props: { sky: SkyName; conditions: string; onChange: (sky: SkyName) => void }) {
+	return (
+		<div className="sky">
+			<label>
+				Sky
+				<select value={props.sky} onChange={(e) => props.onChange(e.target.value as SkyName)}>
+					{Object.entries(SKIES).map(([value, label]) => (
+						<option key={value} value={value}>{label}</option>
+					))}
+				</select>
+			</label>
+			<p className="hint" role="status">{props.conditions}</p>
+		</div>
 	)
 }

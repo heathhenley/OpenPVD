@@ -55,6 +55,22 @@ i { flex: none; width: 12px; height: 12px; margin-top: 3px; border-radius: 3px; 
 .segments button:first-child { border-radius: 6px 0 0 6px; }
 .segments button:last-child { margin-left: -1px; border-radius: 0 6px 6px 0; }
 .segments [aria-pressed='true'] { border-color: var(--ink); background: var(--ink); color: #fff; }
+.primary { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+.primary:hover { background: #9c300c; }
+.sky label { justify-content: space-between; }
+.sky select { min-height: 32px; min-width: 128px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: inherit; font: inherit; }
+.sky .hint { margin-top: 4px; }
+
+.walking { bottom: 48px; left: 16px; display: grid; gap: 10px; width: 248px; }
+.walking label { display: flex; align-items: center; justify-content: space-between; }
+.walking .street { font-size: 17px; font-weight: 600; line-height: 1.25; }
+.touch, .stick { display: none; }
+.stick { position: absolute; z-index: 1; right: 24px; bottom: 292px; width: 116px; height: 116px; border: 2px solid rgb(255 255 255 / 75%); border-radius: 50%; background: rgb(30 28 24 / 28%); touch-action: none; }
+.stick i { position: absolute; top: 34px; left: 34px; width: 44px; height: 44px; margin: 0; border-radius: 50%; background: rgb(255 255 255 / 85%); }
+@media (pointer: coarse) {
+	.touch, .stick { display: block; }
+	.keys { display: none; }
+}
 .hint { color: var(--soft); font-size: 13px; }
 .key li { display: flex; gap: 8px; }
 .key b { margin-left: auto; font-variant-numeric: tabular-nums; }
@@ -87,7 +103,8 @@ i { flex: none; width: 12px; height: 12px; margin-top: 3px; border-radius: 3px; 
 	.title h1, .title > p:nth-child(2) { display: inline; margin-right: 6px; font-size: 15px; }
 	.title .partial { margin-top: 4px; padding-top: 0; border: 0; font-size: 12px; }
 	.controls { right: 10px; bottom: 40px; left: 10px; grid-template-columns: 1fr 1fr; width: auto; padding: 10px 12px; }
-	.controls .segments, .controls .hint, .controls .key, .controls .reset { grid-column: 1 / -1; }
+	.controls .primary, .controls .sky, .controls .segments, .controls .hint, .controls .key, .controls .reset { grid-column: 1 / -1; }
+	.walking { right: 10px; bottom: 40px; left: 10px; gap: 6px; width: auto; padding: 10px 12px; }
 	.credits { bottom: 8px; left: 10px; }
 	.details {
 		top: auto;

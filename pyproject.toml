@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
   "mapbox-earcut==1.0.3",
   "numpy==2.3.5",
+  "pillow==13.0.0",
   "pyproj==3.7.2",
   "shapely==2.1.2",
 ]

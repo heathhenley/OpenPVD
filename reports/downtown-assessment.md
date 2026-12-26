@@ -1,5 +1,17 @@
 # Downtown model assessment
 
+**The street-level view is built on surveyed shapes with invented detail.** This table says which is which.
+
+| Part | Basis |
+|---|---|
+| Building shapes and heights | Surveyed, 2022 LiDAR |
+| Hills and riverbanks | Surveyed, USGS 1 m terrain. River walls are drawn vertical. |
+| Roofs and distant ground | Aerial photo, April 2020, with its shadows and parked cars |
+| Tree positions and trunk sizes | City inventory, 2006. Trees planted or removed since are wrong. |
+| Wall materials | 11 buildings reviewed, 162 estimated from color in the aerial photo, 63 guessed from size |
+| Windows, storefronts, lamps, markings, street widths, tree shapes | Invented |
+| Sun, clouds, rain and snow | Real sun path and current weather report, illustrated |
+
 **Use the state LiDAR meshes.** All 236 of them converted, and they are clearly better than extruded footprints. The main weakness is the tops of slender buildings: spires, lanterns and domes are cut short or simplified.
 
 | Status | Result |
@@ -46,7 +58,7 @@ Each was compared with the 2020 state orthophoto. The tower, City Hall, courthou
 - **One wrong ID.** Two meshes carry building ID 297849. One of them stands on footprint 297850 and was matched there by shape.
 - **Four duplicate footprints.** They were dropped.
 - **Peak disagreement.** In 22 buildings the mesh peak and the recorded height differ by more than 1 m. The viewer shows both numbers and a caution.
-- **Vertices below ground.** In 43 buildings some vertices dip below the base plane. The flat ground hides them.
+- **Vertices below ground.** In 43 buildings some vertices dip below the base plane. The ground hides most of them.
 - **Roofed-over courtyards.** Three of 43 courtyards are covered in the mesh.
 - **Merged buildings.** One feature can cover several addresses, so counts are features, not buildings.
 
@@ -56,20 +68,20 @@ Measured on an Intel Xeon at 2.60 GHz with 4 threads and no GPU, in Chrome 159 o
 
 | Check | Target | Result |
 |---|---|---|
-| Transfer, gzip | under 25 MB | 2.6 MB |
-| First usable frame, warm local server | under 3 s | 0.6 s |
-| Orbit at 1440 × 900 | at least 30 FPS | **2 FPS, missed with software rendering** |
+| Transfer before the first view, gzip | under 25 MB | 11.3 MB, then 11.9 MB of sharper aerial photo on desktops |
+| First usable frame, local server | under 3 s | **5.1 s, missed with software rendering** |
+| Orbit at 1440 × 900 | at least 30 FPS | **Under 1 FPS, missed with software rendering** |
 
-The frame rate says little about a normal laptop. The app spends 2 ms per frame in JavaScript and issues 184 draw calls for 91,000 triangles; the other 430 ms is the CPU drawing pixels in place of a GPU. Orbit speed on a real GPU, and touch on a real phone, are untested.
+This machine has no GPU, so these numbers say little about a normal laptop. The realistic view costs far more to draw than the plain model: 1.6 million triangles and several textures per pixel. **Speed on a real GPU and on a real phone is untested.** Phones get half-size textures and a coarser ground, and walking lowers the resolution when frames take longer than 45 ms.
 
 ## Open items
 
 1. The city's GIS server (webgis.providenceri.gov) timed out, so city names, heights and demolition codes were not compared. No city matching has run on real data.
 2. Building names come from a short hand-made list of 13 landmarks.
-3. RIDOT publishes no key for its road classes. Class 96 was dropped because it traces the demolished I-195 and other closed streets on the 2020 orthophoto.
-4. E-911 roads and addresses are newer but their terms limit them to E-911 mapping, so they are not used.
+3. Buildings outside the 1 km square appear only in the aerial photo, flat on the ground.
+4. The 2026 E-911 roads are in use for private viewing. Their terms limit them to E-911 mapping, so sharing the site needs permission.
 5. Before publishing, confirm the RIGIS terms and credits for derived 3D assets with RIGIS.
 
 ## Recommendation
 
-Keep these meshes as the base for the citywide model. Fix the tops of the main skyline landmarks by hand or from the raw LiDAR points before adding facades. Add terrain next, because the flat ground removes College Hill.
+Keep these meshes as the base for the citywide model. Fix the tops of the main skyline landmarks by hand or from the raw LiDAR points before adding facades. Then replace estimated wall materials with reviewed ones along the streets people walk most.

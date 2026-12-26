@@ -17,26 +17,56 @@ const REVIEW = [
 	5351, 297893, 297891, 297889, 297878, 297815, 297912, 297716, 297690, 24920, 24878, 297850, 297825, 297899,
 ].map((n) => `rigis2022-${n}`)
 
+// Weather is live in the app and fixed here, so runs do not depend on the network or the day.
+const WEATHER = {
+	properties: {
+		timestamp: null,
+				temperature: { value: 5 },
+		windSpeed: { value: 20, unitCode: 'wmoUnit:km_h-1' },
+		windDirection: { value: 230 },
+	},
+}
+
 const browser = await chromium.launch({
 	...(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' }),
 	args: ['--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
 })
 const report = { machine: `${os.cpus()[0].model}, ${os.cpus().length} threads, ${os.platform()}`, browser: `Chrome ${browser.version()}` }
 
-async function open(context, hash = '') {
+async function open(context, hash = '', textDescription = 'Clear') {
+	context.setDefaultTimeout(120000)
 	const page = await context.newPage()
 	const problems = []
 	page.on('pageerror', (e) => problems.push(e.message))
 	page.on('request', (r) => {
+		if (r.url().startsWith('https://api.weather.gov/stations/KPVD/')) return
 		if (!r.url().startsWith(new URL(url).origin) && !/^(data|blob):/.test(r.url())) problems.push(`external request ${r.url()}`)
 	})
+	await page.route('https://api.weather.gov/**', (route) => {
+		const timestamp = new Date(Date.now() - 600000).toISOString()
+		return route.fulfill({ json: { properties: { ...WEATHER.properties, timestamp, textDescription } } })
+	})
+	// Software rendering can block the page past the app's five second limit for weather.
+	await page.route('https://api.open-meteo.com/**', (route) => route.abort())
+	await page.addInitScript(() => {
+		const set = window.setTimeout
+		window.setTimeout = (f, ms, ...rest) => set(f, ms === 5000 ? 60000 : ms, ...rest)
+	})
 	await page.goto(url + hash)
-	await page.waitForFunction(() => performance.getEntriesByName('openpvd-ready').length > 0, null, { timeout: 60000 })
+	await page.waitForFunction(() => performance.getEntriesByName('openpvd-ready').length > 0, null, { timeout: 120000 })
+	await sharpness(page, DRAFT)
 	return { page, problems }
 }
 
+/** Interactions run on a coarse picture, because software rendering takes seconds for a full one. */
+const DRAFT = 0.3
+const sharpness = (page, ratio) => page.evaluate((ratio) => {
+	window.openpvd.renderer.setPixelRatio(ratio)
+	window.openpvd.renderer.render(window.openpvd.scene, window.openpvd.camera)
+}, ratio)
+
 const pose = (page) => page.evaluate(() => window.openpvd.camera.position.toArray().map((v) => Math.round(v * 10) / 10))
-const settle = (page) => page.waitForTimeout(900)
+const settle = (page) => page.waitForTimeout(2500)
 const details = (page) => page.locator('.details')
 
 /** Screen point near the top of a building, where a click should hit it. */
@@ -44,20 +74,112 @@ const roofPoint = (page, id) =>
 	page.evaluate((id) => {
 		const { camera, features, renderer } = window.openpvd
 		const [low, high] = features.get(id).bounds
-		const point = camera.position.clone().set((low[0] + high[0]) / 2, high[1] * 0.8, (low[2] + high[2]) / 2).project(camera)
+		const point = camera.position.clone().set((low[0] + high[0]) / 2, low[1] + (high[1] - low[1]) * 0.8, (low[2] + high[2]) / 2).project(camera)
 		const box = renderer.domElement.getBoundingClientRect()
 		return { x: ((point.x + 1) / 2) * box.width, y: ((1 - point.y) / 2) * box.height }
 	}, id)
 
+/** Walk, look, get stopped by a wall, pick a building and leave. */
+async function walkAround(page, cdp, touch, shot, home) {
+	await page.getByRole('button', { name: 'Walk around' }).click()
+	await page.locator('.street', { hasText: 'Westminster St' }).waitFor()
+	await settle(page)
+	await shot('walk')
+	const eye = () => page.evaluate(() => {
+		const { camera, terrain } = window.openpvd
+		const { x, y, z } = camera.position
+		return { x, z, yaw: camera.rotation.y, height: y - terrain.floor(x, z), blocked: terrain.isBlocked(x, z) }
+	})
+	const gone = (a, b) => Math.hypot(a.x - b.x, a.z - b.z)
+	const start = await eye()
+	assert.ok(Math.abs(start.height - 1.7) < 0.05, 'eyes should be 1.7 m above the ground')
+
+	// Move forward with the keyboard or the thumb stick.
+	const stick = touch && (await page.locator('.stick').boundingBox())
+	const push = async (ms) => {
+		if (touch) {
+			const point = { x: stick.x + stick.width / 2, y: stick.y + 8 }
+			await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+			await page.waitForTimeout(ms)
+			await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+		} else {
+			await page.keyboard.down('w')
+			await page.waitForTimeout(ms)
+			await page.keyboard.up('w')
+		}
+		await settle(page)
+	}
+	await push(6000)
+	const ahead = await eye()
+	assert.ok(gone(start, ahead) > 0.3, `walking should move, went ${gone(start, ahead)} m`)
+	await settle(page)
+	assert.ok(gone(ahead, await eye()) < 0.05, 'letting go should stop')
+
+	// A long walk straight at a facade ends in front of it.
+	const wall = await page.evaluate(() => {
+		const { walker, terrain, camera } = window.openpvd
+		walker.enter(camera.position.x, camera.position.z, camera.position.x + 60, camera.position.z + 60)
+		walker.steer(1, 0)
+		for (let i = 0; i < 2000; i++) walker.update(0.05)
+		walker.steer(0, 0)
+		return terrain.isBlocked(camera.position.x, camera.position.z)
+	})
+	assert.ok(!wall, 'a walker should never end up inside a building')
+
+	// Dragging looks around, and a tap on a wall names the building.
+	await page.getByRole('button', { name: 'Back to the overview' }).click()
+	assert.deepEqual(await pose(page), home, 'leaving should restore the overview')
+	await page.getByRole('button', { name: 'Walk around' }).click()
+	await settle(page)
+	const { width, height } = page.viewportSize()
+	const from = { x: width * 0.6, y: height * 0.35 }
+	const before = await eye()
+	if (touch) {
+		const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+		await send('touchStart', [from])
+		for (let i = 1; i <= 6; i++) await send('touchMove', [{ x: from.x - i * 12, y: from.y }])
+		await send('touchEnd', [])
+	} else {
+		await page.mouse.move(from.x, from.y)
+		await page.mouse.down()
+		await page.mouse.move(from.x - 160, from.y, { steps: 6 })
+		await page.mouse.up()
+	}
+	await settle(page)
+	const looked = await eye()
+	assert.ok(looked.yaw < before.yaw - 0.05, 'dragging left should look right')
+	assert.ok(gone(before, looked) < 0.05, 'looking should not move')
+	assert.equal(await details(page).count(), 0, 'looking should not select')
+	const corner = { x: width * 0.8, y: height * 0.3 }
+	await (touch ? page.touchscreen.tap(corner.x, corner.y) : page.mouse.click(corner.x, corner.y))
+	await details(page).waitFor()
+	await page.keyboard.press('Escape')
+	await page.getByRole('button', { name: 'Back to the overview' }).click()
+	await settle(page)
+}
+
 async function exercise(name, options) {
 	const context = await browser.newContext(options)
-	const { page, problems } = await open(context)
+	const { page, problems } = await open(context, '', 'Light Rain')
 	const touch = !!options.hasTouch
 	const { width, height } = options.viewport
 	const start = { x: width * 0.55, y: height * 0.4 }
 	const cdp = await context.newCDPSession(page)
 	const tap = ({ x, y }) => (touch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y))
-	await page.screenshot({ path: `${shots}${name}-home.png` })
+	const shot = async (suffix, target = page) => {
+		await sharpness(target, options.deviceScaleFactor ?? 1)
+		await target.screenshot({ path: `${shots}${name}-${suffix}.jpg`, type: 'jpeg', quality: 86, timeout: 120000 })
+		await sharpness(target, DRAFT)
+	}
+
+	// Live weather reaches the panel and the scene, then a fixed sky replaces it.
+	await page.getByText('41°F · Light Rain · NWS KPVD').waitFor({ timeout: 60000 })
+	assert.ok(await page.evaluate(() => window.openpvd.sky.falling), 'reported rain should fall')
+	await shot('live-rain')
+	await page.getByLabel('Sky').selectOption('noon')
+	assert.ok(!(await page.evaluate(() => window.openpvd.sky.falling)), 'a clear sky should be dry')
+	await settle(page)
+	await shot('home')
 	const home = await pose(page)
 
 	// Dragging orbits and never selects.
@@ -100,8 +222,8 @@ async function exercise(name, options) {
 	await details(page).waitFor()
 	assert.match(page.url(), new RegExp(`#b=${TOWER}$`))
 	const text = await details(page).innerText()
-	for (const expected of ['111 Westminster', '110.8 m · 363 ft', 'NAVD88', '2022 LiDAR', 'RIGIS Buildings']) assert.ok(text.includes(expected), expected)
-	await page.screenshot({ path: `${shots}${name}-selected.png` })
+	for (const expected of ['111 Westminster', 'Stone, checked against photos', '110.8 m · 363 ft', 'NAVD88', '2022 LiDAR', 'RIGIS Buildings']) assert.ok(text.includes(expected), expected)
+	await shot('selected')
 	await page.keyboard.press('Escape')
 	await details(page).waitFor({ state: 'detached' })
 	assert.ok(!page.url().includes('#'))
@@ -110,30 +232,37 @@ async function exercise(name, options) {
 	await tap({ x: width * 0.6, y: height * 0.12 })
 	await details(page).waitFor({ state: 'detached' })
 
+	await walkAround(page, cdp, touch, shot, home)
+
 	// Comparison and overlays.
+	await page.getByRole('button', { name: 'Plain model' }).click()
 	await page.getByRole('button', { name: 'Simple blocks' }).click()
 	assert.ok(await page.getByText('236 buildings compared').isVisible())
 	assert.deepEqual(await pose(page), home, 'comparison should keep the camera')
 	await settle(page)
-	await page.screenshot({ path: `${shots}${name}-blocks.png` })
+	await shot('blocks')
 	await page.getByRole('button', { name: 'LiDAR roofs' }).click()
 	await page.getByLabel('Footprint outlines').check()
 	await page.getByLabel('Color by source').check()
 	await settle(page)
-	await page.screenshot({ path: `${shots}${name}-overlays.png` })
+	await shot('overlays')
+
+	await page.close()
 
 	// Deep links: valid, missing height, and stale.
 	const linked = await open(context, `#b=${TOWER}`)
 	assert.ok((await details(linked.page).innerText()).includes('111 Westminster'))
+	await linked.page.close()
 	const noHeight = await open(context, `#b=${NO_HEIGHT}`)
 	const unknown = await details(noHeight.page).innerText()
 	assert.match(unknown, /Height\s+Unknown/)
 	assert.ok(unknown.includes('only the outline is drawn'))
 	await settle(noHeight.page)
-	await noHeight.page.screenshot({ path: `${shots}${name}-missing-height.png` })
+	await shot('missing-height', noHeight.page)
+	await noHeight.page.close()
 	const stale = await open(context, '#b=rigis2022-0')
 	assert.ok(await stale.page.getByText('not in the current data').isVisible())
-	await stale.page.screenshot({ path: `${shots}${name}-stale-link.png` })
+	await shot('stale-link', stale.page)
 	await stale.page.getByRole('button', { name: 'Dismiss' }).click()
 	const roof = await roofPoint(stale.page, TOWER)
 	await (touch ? stale.page.touchscreen.tap(roof.x, roof.y) : stale.page.mouse.click(roof.x, roof.y))
@@ -150,10 +279,12 @@ await exercise('phone', { viewport: { width: 390, height: 844 }, hasTouch: true,
 // Performance: first load, warm reload, and an orbit that waits for the GPU each frame.
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
 const { page } = await open(context)
+await sharpness(page, 1)
+await page.getByLabel('Sky').selectOption('noon')
 const ready = () => page.evaluate(() => Math.round(performance.getEntriesByName('openpvd-ready')[0].startTime))
 report.first_usable_frame_ms = { first: await ready() }
 await page.reload()
-await page.waitForFunction(() => performance.getEntriesByName('openpvd-ready').length > 0)
+await page.waitForFunction(() => performance.getEntriesByName('openpvd-ready').length > 0, null, { timeout: 120000 })
 report.first_usable_frame_ms.warm_reload = await ready()
 report.orbit_1440x900 = await page.evaluate(async () => {
 	const { renderer, camera, controls, scene } = window.openpvd
@@ -162,7 +293,7 @@ report.orbit_1440x900 = await page.evaluate(async () => {
 	const pixel = new Uint8Array(4)
 	const times = []
 	let last = performance.now()
-	for (let i = 0; i < 90; i++) {
+	for (let i = 0; i < 15; i++) {
 		await new Promise(requestAnimationFrame)
 		camera.position.sub(controls.target).applyAxisAngle(camera.up, 0.02).add(controls.target)
 		camera.lookAt(controls.target)
@@ -172,7 +303,7 @@ report.orbit_1440x900 = await page.evaluate(async () => {
 		times.push(now - last)
 		last = now
 	}
-	const sorted = times.slice(5).sort((a, b) => a - b)
+	const sorted = times.slice(3).sort((a, b) => a - b)
 	return {
 		gpu: gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
 		median_fps: Math.round(1000 / sorted[Math.floor(sorted.length / 2)]),
@@ -184,14 +315,19 @@ report.orbit_1440x900 = await page.evaluate(async () => {
 
 const dist = new URL('./dist/', import.meta.url).pathname
 const files = readdirSync(dist, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
-const loaded = files.filter((f) => !['context.geojson', 'quality.json'].includes(f.name)).map((f) => readFileSync(`${f.parentPath}/${f.name}`))
+const read = (keep) => files.filter((f) => keep(f.name)).map((f) => readFileSync(`${f.parentPath}/${f.name}`))
+const sharp = (name) => /^aerial-\d/.test(name)
+const loaded = read((name) => !sharp(name) && !['context.geojson', 'quality.json'].includes(name))
+const aerial = read(sharp)
 report.transfer_mb = {
 	raw: +(loaded.reduce((n, b) => n + b.length, 0) / 1e6).toFixed(2),
+	sharp_aerial_photo_loaded_later: +(aerial.reduce((n, b) => n + b.length, 0) / 1e6).toFixed(2),
 	gzip: +(loaded.reduce((n, b) => n + gzipSync(b).length, 0) / 1e6).toFixed(2),
 }
 
 // Same-camera close-ups of the reviewed buildings, without the interface.
 await page.addStyleTag({ content: '.card, .credits { visibility: hidden }' })
+await page.locator('button', { hasText: 'Plain model' }).dispatchEvent('click')
 for (const id of REVIEW) {
 	await page.evaluate((id) => {
 		window.openpvd.home()

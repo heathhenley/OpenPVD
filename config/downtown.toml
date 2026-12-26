@@ -54,29 +54,78 @@ credit = "National Grid USA, MicroDATA GIS, RI Water Resources Board, RIDEM, RIG
 terms = "RIGIS license."
 
 [[context]]
-id = "ridot_roads"
+id = "e911_roads"
 kind = "roads"
-title = "RIDOT Roads (2016)"
-vintage = "2016, first digitized from 1997 orthophotos"
-url = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/RIDOT_Roads_2016/FeatureServer/0"
-page = "https://www.arcgis.com/home/item.html?id=30943d3301474c1abbf79912cd11b25c"
-credit = "RI Dept. of Transportation, National Grid, RI E 9-1-1, URI EDC, RIGIS"
-terms = "RIGIS license; reference, planning and guidance use only."
-# The layer mixes existing, proposed and discontinued roads and publishes no code list. Class 96 traces
-# the demolished I-195 crossing and other closed streets on the 2020 orthophoto.
-exclude_classes = [96]
+title = "E-911 Road Centerlines (2026)"
+vintage = "2026"
+url = "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/TRANS_RoadCenterLines_E911_2026_spf/FeatureServer/8"
+page = "https://www.arcgis.com/home/item.html?id=603273fae1224bd5b7dc2b3f4e3cd953"
+credit = "RI E 9-1-1, AK Associates, RIGIS"
+terms = "Described as not intended for any purpose other than E 9-1-1 mapping. Ask RIGIS before sharing beyond private use."
+# U-turns, ferries, proposed roads and records marked as not a road.
+exclude_classes = [8, 10, 16, 46, 56, 80, 83, 99]
+# "Discontinued" here covers pedestrian ways such as Canal Walk, so they keep a name but get no asphalt.
+footway_classes = [98]
 
-# Illustrative street widths in meters by RIDOT ROADCLASS.
+# Illustrative curb-to-curb widths in meters by E-911 road class. One-way streets use the second value.
 [road_width_m]
-1 = 14.0
-2 = 12.0
-3 = 9.0
-4 = 7.0
+default = [9.0, 7.0]
+4 = [5.0, 4.5]
+9 = [5.0, 4.5]
+30 = [11.5, 8.5]
+40 = [13.0, 9.5]
+45 = [7.5, 7.5]
+50 = [15.0, 15.0]
+52 = [15.0, 15.0]
+55 = [7.5, 7.5]
+
+# Pedestrian bridges, traced by eye on the 2020 aerial photo in local X, Z. The street layer has none.
+[[footbridges]]
+name = "Michael S. Van Leesten Memorial Bridge"
+width_m = 6.0
+points = [[366.0, 302.0], [405.0, 295.0], [440.0, 293.0], [475.0, 297.0], [508.0, 309.0]]
+
+[[footbridges]]
+name = "Waterplace Park footbridge"
+width_m = 3.0
+points = [[-243.0, -441.0], [-231.0, -407.0]]
+
+[aerial]
+id = "ortho2020"
+title = "Rhode Island orthophotographs (spring 2020)"
+vintage = "April 2020"
+url = "https://maps.edc.uri.edu/rigis/rest/services/IMG/RI_202004_RGBI_6in_spf_NAD83_2011/ImageServer/exportImage"
+page = "https://www.arcgis.com/home/item.html?id=6c5547500c9b47a6b2d056f9bbb8e165"
+credit = "University of Rhode Island Environmental Data Center, RIGIS"
+terms = "CC BY 4.0."
+
+[terrain]
+id = "usgs3dep"
+title = "USGS 3D Elevation Program, 1 m"
+vintage = "current 3DEP service"
+url = "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage"
+page = "https://www.usgs.gov/3d-elevation-program"
+credit = "U.S. Geological Survey"
+terms = "Public domain."
+
+[trees]
+id = "pvd_trees"
+title = "Providence Tree Dataset"
+vintage = "2006 street tree inventory"
+url = "https://data.providenceri.gov/resource/b77h-59tz.json"
+page = "https://data.providenceri.gov/d/b77h-59tz"
+credit = "City of Providence"
+terms = "Open Data Commons Attribution."
 
 [camera]
 # Local meters: +X east, +Y up, -Z north.
-position = [470.0, 270.0, 520.0]
-target = [-15.0, 0.0, -30.0]
+position = [470.0, 275.0, 520.0]
+target = [-15.0, 5.0, -30.0]
+
+[walk]
+# Westminster Street, looking northeast toward 111 Westminster and the river.
+start = [-128.0, -37.0]
+look_at = [-64.7, -101.4]
 
 # Names come from this short list because the archive has none. Each point falls inside one footprint,
 # moved from the cited coordinate where that one lands on a street.
