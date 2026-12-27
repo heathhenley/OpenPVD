@@ -1,0 +1,664 @@
+{
+ "schema_version": 2,
+ "build_id": "3f41d7bf1d59",
+ "area": "providence",
+ "title": "Providence, Rhode Island",
+ "data_kind": "real",
+ "tiles": {
+  "size_m": 500.0,
+  "step_m": 2.0,
+  "bytes": 794862883
+ },
+ "inset": {
+  "wall_m": 0.4,
+  "houses": 27650,
+  "bytes": 120582903,
+  "tiles": [
+   "-11_-4",
+   "-11_-3",
+   "-11_-1",
+   "-10_-4",
+   "-10_-3",
+   "-10_-1",
+   "-10_0",
+   "-10_1",
+   "-10_2",
+   "-9_-6",
+   "-9_-5",
+   "-9_-4",
+   "-9_-3",
+   "-9_-2",
+   "-9_-1",
+   "-9_0",
+   "-9_1",
+   "-9_2",
+   "-9_3",
+   "-8_-6",
+   "-8_-5",
+   "-8_-4",
+   "-8_-3",
+   "-8_-2",
+   "-8_-1",
+   "-8_0",
+   "-8_1",
+   "-8_2",
+   "-8_3",
+   "-7_-7",
+   "-7_-6",
+   "-7_-5",
+   "-7_-4",
+   "-7_-3",
+   "-7_-2",
+   "-7_-1",
+   "-7_0",
+   "-7_1",
+   "-7_2",
+   "-7_3",
+   "-6_-8",
+   "-6_-7",
+   "-6_-6",
+   "-6_-5",
+   "-6_-4",
+   "-6_-3",
+   "-6_-2",
+   "-6_-1",
+   "-6_0",
+   "-6_1",
+   "-6_2",
+   "-6_3",
+   "-6_4",
+   "-5_-9",
+   "-5_-8",
+   "-5_-7",
+   "-5_-6",
+   "-5_-5",
+   "-5_-4",
+   "-5_-3",
+   "-5_-2",
+   "-5_-1",
+   "-5_0",
+   "-5_1",
+   "-5_2",
+   "-5_3",
+   "-5_4",
+   "-5_6",
+   "-5_7",
+   "-4_-9",
+   "-4_-8",
+   "-4_-7",
+   "-4_-6",
+   "-4_-5",
+   "-4_-4",
+   "-4_-3",
+   "-4_-2",
+   "-4_-1",
+   "-4_0",
+   "-4_1",
+   "-4_2",
+   "-4_3",
+   "-4_4",
+   "-4_5",
+   "-4_6",
+   "-4_7",
+   "-4_8",
+   "-3_-9",
+   "-3_-8",
+   "-3_-7",
+   "-3_-6",
+   "-3_-5",
+   "-3_-4",
+   "-3_-3",
+   "-3_-2",
+   "-3_-1",
+   "-3_0",
+   "-3_1",
+   "-3_2",
+   "-3_3",
+   "-3_4",
+   "-3_5",
+   "-3_6",
+   "-3_7",
+   "-3_8",
+   "-3_10",
+   "-2_-9",
+   "-2_-8",
+   "-2_-7",
+   "-2_-6",
+   "-2_-5",
+   "-2_-4",
+   "-2_-3",
+   "-2_-2",
+   "-2_-1",
+   "-2_0",
+   "-2_1",
+   "-2_2",
+   "-2_3",
+   "-2_4",
+   "-2_5",
+   "-2_6",
+   "-2_7",
+   "-2_8",
+   "-2_9",
+   "-2_10",
+   "-1_-9",
+   "-1_-8",
+   "-1_-7",
+   "-1_-6",
+   "-1_-5",
+   "-1_-3",
+   "-1_-2",
+   "-1_1",
+   "-1_2",
+   "-1_3",
+   "-1_4",
+   "-1_5",
+   "-1_6",
+   "-1_7",
+   "-1_8",
+   "-1_9",
+   "-1_10",
+   "0_-7",
+   "0_-6",
+   "0_-5",
+   "0_-4",
+   "0_-3",
+   "0_-2",
+   "0_-1",
+   "0_0",
+   "0_1",
+   "0_2",
+   "0_3",
+   "0_4",
+   "0_5",
+   "0_6",
+   "0_7",
+   "0_8",
+   "0_9",
+   "1_-8",
+   "1_-7",
+   "1_-6",
+   "1_-5",
+   "1_-4",
+   "1_-3",
+   "1_-2",
+   "1_-1",
+   "1_0",
+   "1_1",
+   "1_2",
+   "1_3",
+   "1_4",
+   "1_5",
+   "1_6",
+   "1_7",
+   "1_8",
+   "1_9",
+   "2_-8",
+   "2_-7",
+   "2_-6",
+   "2_-5",
+   "2_-4",
+   "2_-3",
+   "2_-2",
+   "2_-1",
+   "2_0",
+   "2_1",
+   "2_4",
+   "2_5",
+   "2_6",
+   "2_7",
+   "2_8",
+   "3_-8",
+   "3_-7",
+   "3_-6",
+   "3_-5",
+   "3_-4",
+   "3_-3",
+   "3_-2",
+   "3_-1",
+   "3_0",
+   "3_5",
+   "3_6",
+   "3_7",
+   "4_-7",
+   "4_-6",
+   "4_-5",
+   "4_-4",
+   "4_-3",
+   "4_-2",
+   "4_-1",
+   "4_6",
+   "4_7",
+   "5_-5",
+   "5_-3"
+  ]
+ },
+ "wide": {
+  "extent_m": [
+   -8000.0,
+   -7000.0,
+   5500.0,
+   8500.0
+  ],
+  "step_m": 25.0,
+  "columns": 541,
+  "rows": 621
+ },
+ "coordinates": {
+  "horizontal": "EPSG:6568",
+  "vertical": "NAVD88 (EPSG:6360), US survey feet",
+  "origin_ftus": [
+   352478.332389,
+   269529.385392
+  ],
+  "meters_per_unit": 0.3048006096012192,
+  "axes": "Right-handed, meters. +X east, +Y up, -Z north.",
+  "ground_note": "Y is NAVD88 elevation. Buildings keep their surveyed base; where the ground falls below it, plain walls extend down.",
+  "datum_note": "WGS84 and NAD83(2011) are treated as coincident, an offset of about 1 m."
+ },
+ "looks": [
+  [
+   "brick",
+   0
+  ],
+  [
+   "brick",
+   1
+  ],
+  [
+   "brick",
+   2
+  ],
+  [
+   "glass",
+   0
+  ],
+  [
+   "glass",
+   1
+  ],
+  [
+   "metal",
+   0
+  ],
+  [
+   "stone",
+   0
+  ],
+  [
+   "stone",
+   1
+  ],
+  [
+   "stone",
+   2
+  ],
+  [
+   "stucco",
+   0
+  ],
+  [
+   "stucco",
+   1
+  ],
+  [
+   "stucco",
+   2
+  ],
+  [
+   "wood",
+   0
+  ],
+  [
+   "wood",
+   1
+  ],
+  [
+   "wood",
+   2
+  ]
+ ],
+ "sources": [
+  {
+   "id": "rigis2022",
+   "role": "buildings",
+   "title": "RIGIS Buildings 3D scene (2022)",
+   "vintage": "2022 LiDAR",
+   "page": "https://www.rigis.org/maps/6bd3d1519b8f4f8e9109fc3524c4dec0/about",
+   "credit": "USGS, Fugro, RIGIS",
+   "terms": "RIGIS license: provided as is; acknowledge RIGIS and the primary producers in derived products.",
+   "provenance": {
+    "acquired": "2026-12-26T18:46:19+00:00",
+    "sha256": "6838b4b8fc6e510bf04fb559077a229389cfd0080856566c7b3d42ee03da3e65",
+    "bytes": 595102142
+   }
+  },
+  {
+   "id": "coastal_waters",
+   "role": "water",
+   "title": "RIGIS Coastal Waters (2014)",
+   "vintage": "2014",
+   "page": "https://www.arcgis.com/home/item.html?id=ab526ef72e6e494e9a3bce5d1cda1739",
+   "credit": "RI Statewide Planning Program, URI EDC, RIGIS",
+   "terms": "RIGIS license; planning and guidance use only.",
+   "provenance": {
+    "url": "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/HYDRO_Coastal_Waters_2014_spf/FeatureServer/0",
+    "bounds": [
+     326231.666,
+     241642.302,
+     370522.916,
+     292495.219
+    ],
+    "fields": null,
+    "acquired": "2026-12-26T22:16:01+00:00",
+    "count": 2,
+    "source_crs": {
+     "wkid": 102730,
+     "latestWkid": 3438
+    },
+    "sha256": "2cc73a5fbfe2cfd5c940b6d23aacb17fb08b2a4cceb1dd58f90300d1feec5ce1"
+   }
+  },
+  {
+   "id": "rivers_5k",
+   "role": "water",
+   "title": "RIGIS Lakes and Ponds (1:5,000)",
+   "vintage": "1997 orthophotos",
+   "page": "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/HYDRO_Lakes_and_Ponds_5k_spf/FeatureServer/1",
+   "credit": "National Grid USA, MicroDATA GIS, RI Water Resources Board, RIDEM, RIGIS",
+   "terms": "RIGIS license.",
+   "provenance": {
+    "url": "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/HYDRO_Lakes_and_Ponds_5k_spf/FeatureServer/1",
+    "bounds": [
+     326231.666,
+     241642.302,
+     370522.916,
+     292495.219
+    ],
+    "fields": null,
+    "acquired": "2026-12-26T22:16:04+00:00",
+    "count": 208,
+    "source_crs": {
+     "wkid": 102730,
+     "latestWkid": 3438
+    },
+    "sha256": "32736d082c3cc6c92207b7eacd2efef4a8cf08902d758391fbade0c79b0991ec"
+   }
+  },
+  {
+   "id": "e911_roads",
+   "role": "roads",
+   "title": "E-911 Road Centerlines (2026)",
+   "vintage": "2026",
+   "page": "https://www.arcgis.com/home/item.html?id=603273fae1224bd5b7dc2b3f4e3cd953",
+   "credit": "RI E 9-1-1, AK Associates, RIGIS",
+   "terms": "Described as not intended for any purpose other than E 9-1-1 mapping. Ask RIGIS before sharing beyond private use.",
+   "provenance": {
+    "url": "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/TRANS_RoadCenterLines_E911_2026_spf/FeatureServer/8",
+    "bounds": [
+     326231.666,
+     241642.302,
+     370522.916,
+     292495.219
+    ],
+    "fields": null,
+    "acquired": "2026-12-26T22:16:42+00:00",
+    "count": 22638,
+    "source_crs": {
+     "wkid": 102730,
+     "latestWkid": 3438
+    },
+    "sha256": "f8f76d756da2a99b314758923fd75874a0712a4f9923837e5a45ed7b6cfb5e82"
+   }
+  },
+  {
+   "id": "ortho2020",
+   "role": "aerial",
+   "title": "Rhode Island orthophotographs (spring 2020)",
+   "vintage": "April 2020",
+   "page": "https://www.arcgis.com/home/item.html?id=6c5547500c9b47a6b2d056f9bbb8e165",
+   "credit": "University of Rhode Island Environmental Data Center, RIGIS",
+   "terms": "CC BY 4.0.",
+   "provenance": {
+    "files": 246,
+    "acquired": "2026-12-26T22:30:20+00:00"
+   }
+  },
+  {
+   "id": "usgs3dep",
+   "role": "terrain",
+   "title": "USGS 3D Elevation Program, 1 m",
+   "vintage": "current 3DEP service",
+   "page": "https://www.usgs.gov/3d-elevation-program",
+   "credit": "U.S. Geological Survey",
+   "terms": "Public domain.",
+   "provenance": {
+    "files": 31,
+    "acquired": "2026-12-26T22:16:45+00:00"
+   }
+  },
+  {
+   "id": "lidar2022",
+   "role": "lidar",
+   "title": "USGS LiDAR points, Rhode Island (2022)",
+   "vintage": "2022",
+   "page": "https://registry.opendata.aws/usgs-lidar/",
+   "credit": "U.S. Geological Survey",
+   "terms": "Public domain.",
+   "provenance": {
+    "files": 1,
+    "acquired": "2026-12-26T22:16:45+00:00"
+   }
+  },
+  {
+   "id": "municipality",
+   "role": "boundary",
+   "title": "RIGIS Municipalities (1997)",
+   "vintage": "1997",
+   "page": "https://services2.arcgis.com/S8zZg9pg23JUEexQ/arcgis/rest/services/BND_Municipalities_1997_spf/FeatureServer/0",
+   "credit": "RI Department of Transportation, RIGIS",
+   "terms": "RIGIS license.",
+   "provenance": {
+    "files": 1,
+    "acquired": "2026-12-26T18:51:00+00:00"
+   }
+  },
+  {
+   "id": "parcels",
+   "role": "records",
+   "title": "Providence parcels with assessor data (2026)",
+   "vintage": "December 2026",
+   "page": "https://www.arcgis.com/home/item.html?id=41ccf74c50ab494cb2931015e26be646",
+   "credit": "City of Providence GIS and Tax Assessor",
+   "terms": "The city states no license.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:25+00:00",
+    "sha256": "48931bbf63998f3b795ed2b9cf15ea6b2871f033ce90c9337065aabd7662ccb7"
+   }
+  },
+  {
+   "id": "tax_roll",
+   "role": "records",
+   "title": "2026 Property Tax Roll",
+   "vintage": "Fiscal year 2026",
+   "page": "https://data.providenceri.gov/d/p9dd-mw2m",
+   "credit": "City of Providence Tax Assessor",
+   "terms": "Public domain.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:32+00:00",
+    "sha256": "e35505f73f8932e2a3bee135a7babb72e90d26d1636193a8ea37f7afed5ac4b0"
+   }
+  },
+  {
+   "id": "field_cards",
+   "role": "records",
+   "title": "1940 City Field Assessment Records",
+   "vintage": "1940",
+   "page": "https://data.providenceri.gov/d/2pca-62ru",
+   "credit": "Residential Assessment Records, RG131.3, Providence City Archives",
+   "terms": "Public domain.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:33+00:00",
+    "sha256": "5dfd4cc413b7bc48af18b691421e88b6eec1a7bf9ba78c8d545fe3fed83c2b4d"
+   }
+  },
+  {
+   "id": "zoning",
+   "role": "records",
+   "title": "Providence base zoning (2026)",
+   "vintage": "December 2026",
+   "page": "https://www.arcgis.com/home/item.html?id=41ccf74c50ab494cb2931015e26be646",
+   "credit": "City of Providence GIS",
+   "terms": "The city states no license. Not a legal zoning determination.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:43+00:00",
+    "sha256": "dd388779ce3d93f29e6e2bb7c211eac0bc9f684337aae54913e14b44491055f2"
+   }
+  },
+  {
+   "id": "historic",
+   "role": "records",
+   "title": "Providence local historic districts (2026)",
+   "vintage": "December 2026",
+   "page": "https://www.arcgis.com/home/item.html?id=41ccf74c50ab494cb2931015e26be646",
+   "credit": "City of Providence GIS",
+   "terms": "The city states no license.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:44+00:00",
+    "sha256": "1bd7757aee3c19ee76d00ee2a1a0b1046009a2a65fc67856ae2cd7e455faf719"
+   }
+  },
+  {
+   "id": "neighborhoods",
+   "role": "records",
+   "title": "Providence neighborhoods",
+   "vintage": "December 2026",
+   "page": "https://www.arcgis.com/home/item.html?id=d18516adef174becb71099ce5836c65a",
+   "credit": "City of Providence GIS",
+   "terms": "The city states no license.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:38+00:00",
+    "sha256": "65f5f2e1c89c0f4565a02a8bc6345d0440e2e4b019d3aee4e08a00fd8d02b823"
+   }
+  },
+  {
+   "id": "wards",
+   "role": "records",
+   "title": "Providence City Council wards",
+   "vintage": "December 2026",
+   "page": "https://www.arcgis.com/home/item.html?id=edd261014a7f4960a88c52b2f3621b24",
+   "credit": "City of Providence GIS",
+   "terms": "The city states no license.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:40+00:00",
+    "sha256": "bfbde7bf89de04570cb426fe540834437a978d37cd72b23192df172be4dad71e"
+   }
+  },
+  {
+   "id": "ripta_stops",
+   "role": "records",
+   "title": "RIPTA Bus Stops (October 2026)",
+   "vintage": "October 2026",
+   "page": "https://www.arcgis.com/home/item.html?id=598b0710c40048009f288098d3a17c3c",
+   "credit": "Rhode Island Public Transit Authority, URI EDC, RIGIS",
+   "terms": "RIGIS license.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:51+00:00",
+    "sha256": "522da2648c7c31e95df3df7a9b2ceec2caa8e9ab39577dfc4990cbc927d94764"
+   }
+  },
+  {
+   "id": "ripta_routes",
+   "role": "records",
+   "title": "RIPTA Bus Routes (October 2026)",
+   "vintage": "October 2026",
+   "page": "https://www.arcgis.com/home/item.html?id=1c149cad5ecc4940873220a5a1677f58",
+   "credit": "Rhode Island Public Transit Authority, URI EDC, RIGIS",
+   "terms": "RIGIS license.",
+   "provenance": {
+    "acquired": "2026-12-26T19:18:45+00:00",
+    "sha256": "6f8794dd6e601a951f7171d03f3a46f9ba21f43d3d3ceadf7e74234e956d6ef2"
+   }
+  },
+  {
+   "id": "osm_places",
+   "role": "records",
+   "title": "OpenStreetMap places",
+   "vintage": "December 2026",
+   "page": "https://www.openstreetmap.org/copyright",
+   "credit": "© OpenStreetMap contributors, extract by Geofabrik",
+   "terms": "Open Database License (ODbL).",
+   "provenance": {
+    "acquired": "2026-12-26T19:19:01+00:00",
+    "sha256": "6f410fedc82ca1c93cf29ca9012a880b5c1935784aadc34c819845739e14cf82"
+   }
+  }
+ ],
+ "names_source": "https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_Rhode_Island",
+ "assets": {
+  "overview.glb": {
+   "path": "overview.glb",
+   "bytes": 28492596
+  },
+  "ground.bin": {
+   "path": "ground.bin",
+   "bytes": 671922
+  },
+  "wide.jpg": {
+   "path": "wide.jpg",
+   "bytes": 5346126
+  },
+  "wide-lite.jpg": {
+   "path": "wide-lite.jpg",
+   "bytes": 1181044
+  },
+  "wide-water.png": {
+   "path": "wide-water.png",
+   "bytes": 359687
+  },
+  "index.json": {
+   "path": "index.json",
+   "bytes": 343625
+  },
+  "areas.json": {
+   "path": "areas.json",
+   "bytes": 739017
+  },
+  "stops.json": {
+   "path": "stops.json",
+   "bytes": 56809
+  },
+  "places.json": {
+   "path": "places.json",
+   "bytes": 131642
+  }
+ },
+ "counts": {
+  "buildings": 40668,
+  "native_mesh": 40554,
+  "extrusion": 0,
+  "outline_only": 114,
+  "comparable": 40390
+ },
+ "camera": {
+  "position": [
+   470.0,
+   275.0,
+   520.0
+  ],
+  "target": [
+   -15.0,
+   5.0,
+   -30.0
+  ]
+ },
+ "walk": {
+  "start": [
+   -128.0,
+   -37.0
+  ],
+  "look_at": [
+   -64.7,
+   -101.4
+  ]
+ }
+}
